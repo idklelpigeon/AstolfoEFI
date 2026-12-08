@@ -1,0 +1,15 @@
+[Defines]
+  INF_VERSION                    = 0x0001001A
+  BASE_NAME                      = SoCPlatformLib
+  FILE_GUID                      = 4c5d6e7f-8a9b-0c1d-2e3f-4a5b6c7d8e9f
+  MODULE_TYPE                    = BASE
+  VERSION_STRING                 = 1.0
+  LIBRARY_CLASS                  = SoCPlatformLib
+
+[Sources]
+  SoCPlatformLib.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  SiliciumPkg/SiliciumPkg.dec
+  S5E9840Pkg/S5E9840Pkg.dec
