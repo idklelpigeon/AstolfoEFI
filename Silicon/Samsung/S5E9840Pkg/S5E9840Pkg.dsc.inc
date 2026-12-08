@@ -1,34 +1,110 @@
-## @file
-#  Copyright (c) 2021 - 2026, Project-Silicium. All rights reserved.
+##
+#  Copyright (c) 2011 - 2022, ARM Limited. All rights reserved.
+#  Copyright (c) 2014, Linaro Limited. All rights reserved.
+#  Copyright (c) 2015 - 2020, Intel Corporation. All rights reserved.
+#  Copyright (c) 2018, Bingxing Wang. All rights reserved.
+#  Copyright (c) Microsoft Corporation.
 #
 #  SPDX-License-Identifier: BSD-2-Clause-Patent
 ##
 
 [Defines]
-  DEFINE SOC_NAME = S5E9840
+  #
+  # Timer
+  #
+  USE_PHYSICAL_TIMER                         = 0
 
-[LibraryClasses.common]
-  PlatformMemoryMapLib|S5E9840Pkg/Library/PlatformMemoryMapLib/PlatformMemoryMapLib.inf
-  PlatformPeiLib|S5E9840Pkg/Library/PlatformPeiLib/PlatformPeiLib.inf
-  SoCPlatformLib|S5E9840Pkg/Library/SoCPlatformLib/SoCPlatformLib.inf
+  #
+  # KEP
+  #
+  HAS_CNTFRQ_EL0_EMPTY_ERRATA                = 1
 
-[PcdsFixedAtBuild.common]
-  # CPU Topology: 1x X1 + 3x A78 + 4x A55 (8 cores total)
+!include SamsungPkg/SamsungPkg.dsc.inc
+
+[BuildOptions]
+  *_*_AARCH64_CC_FLAGS = -march=armv8.2-a+crypto+rcpc
+
+[PcdsFixedAtBuild]
+  #
+  # ACPI
+  #
+  gEfiMdeModulePkgTokenSpaceGuid.PcdAcpiDefaultOemTableId|0x2030333839453553
+  gEfiMdeModulePkgTokenSpaceGuid.PcdAcpiDefaultOemRevision|0x9840
+
+  #
+  # CPU (1x Cortex-X1 + 3x Cortex-A78 + 4x Cortex-A55)
+  #
   gArmPlatformTokenSpaceGuid.PcdCoreCount|8
   gArmPlatformTokenSpaceGuid.PcdClusterCount|3
 
-  # GICv3 Base Addresses (S5E9840 / Exynos 2100)
+  #
+  # GICv3 (Exynos 2100 / S5E9840)
+  #
   gArmTokenSpaceGuid.PcdGicDistributorBase|0x10400000
   gArmTokenSpaceGuid.PcdGicRedistributorsBase|0x10440000
 
-  # Framebuffer Dimensions (Galaxy S21 5G FHD+ 1080x2400)
-  gSiliciumPkgTokenSpaceGuid.PcdMipiFrameBufferWidth|1080
-  gSiliciumPkgTokenSpaceGuid.PcdMipiFrameBufferHeight|2400
-  gSiliciumPkgTokenSpaceGuid.PcdMipiFrameBufferPixelBpp|32
+  #
+  # Timer
+  #
+  gSiliciumPkgTokenSpaceGuid.PcdTimerFreqOverwrite|26000000
 
-[Components.common]
-  # Simple Framebuffer DXE for S-Boot Splash Handoff
-  SiliciumPkg/Drivers/SimpleFbDxe/SimpleFbDxe.inf
+  #
+  # GPIO (Temporary S5E9830 stub addresses until S5E9840 GPIO map is added)
+  #
+  gSamsungPkgTokenSpaceGuid.PcdGpioCtrlAddr|{ 0x00, 0x00, 0x43, 0x10, 0x00, 0x00, 0x73, 0x10, 0x00, 0x00, 0x04, 0x13, 0x00, 0x00, 0xC3, 0x13, 0x00, 0x00, 0x58, 0x15, 0x00, 0x00, 0x85, 0x15, 0x00, 0x00, 0xC3, 0x15 }
 
-!include SiliciumPkg/SiliciumPkg.dsc.inc
-!include SamsungPkg/SamsungPkg.dsc.inc
+  #
+  # SPEEDY
+  #
+  gSamsungPkgTokenSpaceGuid.PcdSpeedyBusAddr|{ 0x00, 0x00, 0x94, 0x15, 0x00, 0x00, 0x95, 0x15 }
+
+  #
+  # RAM Manager
+  #
+  gSamsungPkgTokenSpaceGuid.PcdHasSecurePgtbl|TRUE
+  gSamsungPkgTokenSpaceGuid.PcdHasHarx|TRUE
+
+  #
+  # SMBIOS
+  #
+  gSiliciumPkgTokenSpaceGuid.PcdSmbiosProcessorModel|"Exynos (TM) 2100 @ 2.91 GHz"
+  gSiliciumPkgTokenSpaceGuid.PcdSmbiosProcessorPartNumber|"S5E9840"
+
+[LibraryClasses]
+  #
+  # SEC Libraries
+  #
+  PlatformSecLib|S5E9830Pkg/Library/PlatformSecLib/PlatformSecLib.inf
+
+  #
+  # UEFI Libraries
+  #
+  HwResetSystemLib|S5E9830Pkg/Library/ResetSystemLib/ResetSystemLib.inf
+  ResetSystemLib|S5E9830Pkg/Library/ResetSystemLib/ResetSystemLib.inf
+
+  #
+  # IO Libraries
+  #
+  GpioBankLib|S5E9830Pkg/Library/GpioBankLib/GpioBankLib.inf
+  HsI2cLib|S5E9830Pkg/Library/HsI2cLib/HsI2cLib.inf
+
+  #
+  # Power Management Libraries
+  #
+  PmicLib|S5E9830Pkg/Library/PmicLib/PmicLib.inf
+
+  #
+  # Storage Libraries
+  #
+  PlatformUfsLib|S5E9830Pkg/Library/PlatformUfsLib/PlatformUfsLib.inf
+  PlatformMshcLib|S5E9830Pkg/Library/PlatformMshcLib/PlatformMshcLib.inf
+
+  #
+  # USB Libraries
+  #
+  PlatformUsbfnLib|S5E9830Pkg/Library/PlatformUsbfnLib/PlatformUsbfnLib.inf
+
+  #
+  # Samsung Libraries
+  #
+  UsiLib|S5E9830Pkg/Library/UsiLib/UsiLib.inf
