@@ -20,7 +20,7 @@ _Start:
   mov   x4, x1
   ldr   x5, =FD_BASE
   cmp   x4, x5
-  beq   _Entry
+  beq   _CacheFlush
   ldr   x6, =FD_SIZE
 
 _CopyLoop:
@@ -28,6 +28,24 @@ _CopyLoop:
   stp   x2, x3, [x5], #16
   subs  x6, x6, #16
   b.ne  _CopyLoop
+
+_CacheFlush:
+  /* Clean D-cache to PoC for [FD_BASE, FD_BASE + FD_SIZE) so SecEntry() doesn't discard it */
+  ldr   x7, =FD_BASE
+  ldr   x8, =FD_SIZE
+  add   x8, x7, x8
+
+_CacheCleanLoop:
+  dc    cvac, x7
+  add   x7, x7, #64
+  cmp   x7, x8
+  b.lo  _CacheCleanLoop
+
+  dsb   sy
+  ic    iallu
+  dsb   sy
+  isb
+
   ldr   x5, =FD_BASE
 
 _Entry:
