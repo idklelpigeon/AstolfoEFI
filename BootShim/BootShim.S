@@ -17,8 +17,8 @@ _StackSize:
 #endif
 
 _Start:
-  /* Initialize pmsg-ramoops at 0x8F020000 and log "BOOTSHIM\n" */
-  ldr   x7, =0x8F020000
+  /* Initialize debug log at 0x9DE40000 and write "BOOTSHIM\n" */
+  ldr   x7, =0x9DE40000
   ldr   w8, =0x43474244
   str   w8, [x7, #0]
   str   wzr, [x7, #4]
@@ -30,6 +30,7 @@ _Start:
   str   w8, [x7, #16]
   mov   w8, #0x0A
   strb  w8, [x7, #20]
+  dc    cvac, x7
   dsb   sy
 
   mov   x4, x1
