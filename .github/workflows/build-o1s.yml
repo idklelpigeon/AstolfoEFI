@@ -1,0 +1,42 @@
+name: Build Mu-Silicium (o1s)
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_mode:
+        description: 'Build target (DEBUG or RELEASE)'
+        required: true
+        default: 'DEBUG'
+        type: choice
+        options:
+          - DEBUG
+          - RELEASE
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup Build Environment
+        run: ./setup_env.sh -p apt
+
+      - name: Build UEFI for o1s
+        run: |
+          python3 build_uefi.py -d o1s -r ${{ github.event.inputs.build_mode }} > build.log 2>&1 || (tail -n 100 build.log && exit 1)
+
+      - name: Upload build.log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: o1s-build-log
+          path: build.log
+
+      - name: Upload Mu-o1s.img
+        uses: actions/upload-artifact@v4
+        with:
+          name: Mu-o1s-${{ github.event.inputs.build_mode }}
+          path: "**/Mu-o1s*.img"
