@@ -21,9 +21,6 @@
   gArmTokenSpaceGuid.PcdGicDistributorBase|0x10400000
   gArmTokenSpaceGuid.PcdGicRedistributorsBase|0x10440000
 
-  # ARM Generic Timer
-  gArmTokenSpaceGuid.PcdArmArchTimerFreqInHz|26000000
-
   # Framebuffer Dimensions (Galaxy S21 5G FHD+ 1080x2400)
   gSiliciumPkgTokenSpaceGuid.PcdMipiFrameBufferWidth|1080
   gSiliciumPkgTokenSpaceGuid.PcdMipiFrameBufferHeight|2400
