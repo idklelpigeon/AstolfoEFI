@@ -34,3 +34,4 @@
   SiliciumPkg/Drivers/SimpleFbDxe/SimpleFbDxe.inf
 
 !include SiliciumPkg/SiliciumPkg.dsc.inc
+!include SamsungPkg/SamsungPkg.dsc.inc
