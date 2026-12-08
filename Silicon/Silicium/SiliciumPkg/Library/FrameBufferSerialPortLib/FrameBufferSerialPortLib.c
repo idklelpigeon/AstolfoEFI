@@ -7,28 +7,6 @@
 #include "FrameBuffer.h"
 #include "Font.h"
 
-STATIC
-VOID
-WritePmsgBuffer (
-  IN CONST UINT8 *Buffer,
-  IN UINTN        NumberOfBytes)
-{
-  volatile UINT32 *Hdr  = (volatile UINT32 *)(UINTN)0x9DE40000;
-  volatile UINT8  *Data = (volatile UINT8 *)(UINTN)0x9DE4000C;
-
-  if (Hdr[0] != 0x43474244) {
-    Hdr[0] = 0x43474244;
-    Hdr[1] = 0;
-    Hdr[2] = 0;
-  }
-
-  UINT32 Size = Hdr[2];
-  for (UINTN i = 0; i < NumberOfBytes && Size < 0x1FFF0; i++) {
-    Data[Size++] = Buffer[i];
-  }
-  Hdr[2] = Size;
-}
-
 inline
 STATIC
 UINT8*
@@ -217,9 +195,6 @@ SerialPortWrite (
   EFI_STATUS           Status;
   EFI_PHYSICAL_ADDRESS FbBase;
   UINT64               FbLength;
-
-  // Always mirror debug output into Debug Log at 0x9DE40000
-  WritePmsgBuffer (Buffer, NumberOfBytes);
 
   Status = GetFrameBufferMemory (&FbBase, &FbLength);
   if (EFI_ERROR (Status)) {
