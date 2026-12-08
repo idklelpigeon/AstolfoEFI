@@ -17,22 +17,6 @@ _StackSize:
 #endif
 
 _Start:
-  /* Initialize debug log at 0x9DE40000 and write "BOOTSHIM\n" */
-  ldr   x7, =0x9DE40000
-  ldr   w8, =0x43474244
-  str   w8, [x7, #0]
-  str   wzr, [x7, #4]
-  mov   w8, #9
-  str   w8, [x7, #8]
-  ldr   w8, =0x544F4F42
-  str   w8, [x7, #12]
-  ldr   w8, =0x4D494853
-  str   w8, [x7, #16]
-  mov   w8, #0x0A
-  strb  w8, [x7, #20]
-  dc    cvac, x7
-  dsb   sy
-
   mov   x4, x1
   ldr   x5, =FD_BASE
   cmp   x4, x5
