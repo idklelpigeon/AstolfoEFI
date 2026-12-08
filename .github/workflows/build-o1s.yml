@@ -22,7 +22,9 @@ jobs:
           submodules: recursive
 
       - name: Setup Build Environment
-        run: ./setup_env.sh -p apt
+        run: |
+          sudo apt-get update
+          ./setup_env.sh -p apt
 
       - name: Build UEFI for o1s
         run: |
