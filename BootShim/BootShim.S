@@ -17,6 +17,21 @@ _StackSize:
 #endif
 
 _Start:
+  /* Initialize pmsg-ramoops at 0x8F020000 and log "BOOTSHIM\n" */
+  ldr   x7, =0x8F020000
+  ldr   w8, =0x43474244
+  str   w8, [x7, #0]
+  str   wzr, [x7, #4]
+  mov   w8, #9
+  str   w8, [x7, #8]
+  ldr   w8, =0x544F4F42
+  str   w8, [x7, #12]
+  ldr   w8, =0x4D494853
+  str   w8, [x7, #16]
+  mov   w8, #0x0A
+  strb  w8, [x7, #20]
+  dsb   sy
+
   mov   x4, x1
   ldr   x5, =FD_BASE
   cmp   x4, x5
@@ -30,7 +45,7 @@ _CopyLoop:
   b.ne  _CopyLoop
 
 _CacheFlush:
-  /* Clean D-cache to PoC for [FD_BASE, FD_BASE + FD_SIZE) so SecEntry() doesn't discard it */
+  /* Clean D-cache to PoC for [FD_BASE, FD_BASE + FD_SIZE) */
   ldr   x7, =FD_BASE
   ldr   x8, =FD_SIZE
   add   x8, x7, x8
