@@ -19,7 +19,7 @@ _StackSize:
 _Start:
   /* Checkpoint 1: Paint 40-row Red bar at 0xFA000000 (1080 * 40 * 4 = 0x2A300 bytes) */
   movz  x7, #0xFA00, lsl #16
-  mov   x8, #0x2A300
+  ldr   x8, =0x2A300
   movz  w9, #0x0000
   movk  w9, #0xFFFF, lsl #16
 
