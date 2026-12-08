@@ -8,3 +8,4 @@
   INF SiliciumPkg/Drivers/SimpleFbDxe/SimpleFbDxe.inf
 
 !include SiliciumPkg/SiliciumPkg.fdf.inc
+!include SamsungPkg/SamsungPkg.fdf.inc
