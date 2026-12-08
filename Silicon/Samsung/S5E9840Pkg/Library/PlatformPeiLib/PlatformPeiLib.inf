@@ -1,0 +1,21 @@
+[Defines]
+  INF_VERSION                    = 0x0001001A
+  BASE_NAME                      = PlatformPeiLib
+  FILE_GUID                      = 3b4c5d6e-7f8a-9b0c-1d2e-3f4a5b6c7d8e
+  MODULE_TYPE                    = BASE
+  VERSION_STRING                 = 1.0
+  LIBRARY_CLASS                  = PlatformPeiLib
+
+[Sources]
+  PlatformPeiLib.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+  SiliciumPkg/SiliciumPkg.dec
+  S5E9840Pkg/S5E9840Pkg.dec
+
+[LibraryClasses]
+  DebugLib
+  HobLib
+  PcdLib
