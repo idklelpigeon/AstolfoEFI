@@ -13,8 +13,8 @@ WritePmsgBuffer (
   IN CONST UINT8 *Buffer,
   IN UINTN        NumberOfBytes)
 {
-  volatile UINT32 *Hdr  = (volatile UINT32 *)(UINTN)0x8F020000;
-  volatile UINT8  *Data = (volatile UINT8 *)(UINTN)0x8F02000C;
+  volatile UINT32 *Hdr  = (volatile UINT32 *)(UINTN)0x9DE40000;
+  volatile UINT8  *Data = (volatile UINT8 *)(UINTN)0x9DE4000C;
 
   if (Hdr[0] != 0x43474244) {
     Hdr[0] = 0x43474244;
@@ -218,7 +218,7 @@ SerialPortWrite (
   EFI_PHYSICAL_ADDRESS FbBase;
   UINT64               FbLength;
 
-  // Always mirror debug output into pmsg-ramoops at 0x8F020000
+  // Always mirror debug output into Debug Log at 0x9DE40000
   WritePmsgBuffer (Buffer, NumberOfBytes);
 
   Status = GetFrameBufferMemory (&FbBase, &FbLength);
