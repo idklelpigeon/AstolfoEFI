@@ -14,8 +14,8 @@ VOID
 PmsgAppend (
   IN CONST CHAR8 *Str)
 {
-  volatile UINT32 *Hdr  = (volatile UINT32 *)(UINTN)0x8F020000;
-  volatile UINT8  *Data = (volatile UINT8 *)(UINTN)0x8F02000C;
+  volatile UINT32 *Hdr  = (volatile UINT32 *)(UINTN)0x9DE40000;
+  volatile UINT8  *Data = (volatile UINT8 *)(UINTN)0x9DE4000C;
 
   if (Hdr[0] != 0x43474244) {
     Hdr[0] = 0x43474244;
