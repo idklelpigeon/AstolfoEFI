@@ -1,0 +1,14 @@
+## @file
+#  Copyright (c) 2021 - 2026, Project-Silicium. All rights reserved.
+#
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  DEC_SPECIFICATION              = 0x0001001A
+  PACKAGE_NAME                   = S5E9840Pkg
+  PACKAGE_GUID                   = 9f8a4b12-7c3d-4e5f-a1b2-8c9d0e1f2a3b
+  PACKAGE_VERSION                = 0.1
+
+[Includes]
+  Include
