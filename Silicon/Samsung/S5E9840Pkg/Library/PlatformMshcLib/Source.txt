@@ -1,0 +1,12 @@
+REPO:   https://github.com/LineageOS/android_kernel_samsung_universal9840/
+BRANCH: lineage-23.2
+FILES:  drivers/mmc/host/dw_mmc-exynos.c
+        drivers/mmc/host/dw_mmc-exynos.h
+        drivers/soc/samsung/cal-if/exynos9840/cmucal-sfr.c
+        drivers/soc/samsung/cal-if/exynos9840/cmucal-node.c
+        drivers/soc/samsung/cal-if/ra.c
+        drivers/pinctrl/samsung/pinctrl-exynos-arm64.c
+        arch/arm64/boot/dts/exynos/exynos9840.dts
+        arch/arm64/boot/dts/exynos/exynos9840-pinctrl.dtsi
+        arch/arm64/boot/dts/exynos/exynos9840-universal9840_common.dtsi
+        arch/arm64/boot/dts/exynos/exynos9840-universal9840_power.dtsi

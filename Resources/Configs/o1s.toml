@@ -1,0 +1,11 @@
+[boot_shim]
+requires_kernel_header = true
+[uefi_fd]
+base = 0x9A000000
+size = 0x200000
+[boot_image_kernel]
+kernel_compression = "none"
+append_dtb         = false
+[boot_image]
+dtb            = "Resources/DTBs/o1s.dtb"
+header_version = 2
