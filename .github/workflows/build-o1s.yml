@@ -23,6 +23,9 @@ jobs:
 
       - name: Setup Build Environment
         run: |
+          sudo sed -i 's|http://.*archive.ubuntu.com/ubuntu|http://azure.archive.ubuntu.com/ubuntu|g' /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null || true
+          echo 'Acquire::ForceIPv4 "true";' | sudo tee /etc/apt/apt.conf.d/99force-ipv4
+          echo 'Acquire::Retries "3";' | sudo tee -a /etc/apt/apt.conf.d/99force-ipv4
           sudo apt-get update
           ./setup_env.sh -p apt
 
