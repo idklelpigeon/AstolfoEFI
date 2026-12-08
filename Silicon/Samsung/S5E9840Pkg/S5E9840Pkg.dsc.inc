@@ -32,3 +32,5 @@
 [Components.common]
   # Simple Framebuffer DXE for S-Boot Splash Handoff
   SiliciumPkg/Drivers/SimpleFbDxe/SimpleFbDxe.inf
+
+!include SiliciumPkg/SiliciumPkg.dsc.inc
