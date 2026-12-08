@@ -2,8 +2,9 @@
 #define _PLATFORM_REGISTERS_H_
 
 //
-// Decon Registers
+// Exynos 2100 (S5E9840) Decon Registers (Verified from dpu.ko)
 //
-#define HW_SW_TRIG_CONTROL 0x70
+#define HW_SW_TRIG_CONTROL    0x30
+#define SHADOW_REG_UPDATE_REQ 0x50
 
 #endif /* _PLATFORM_REGISTERS_H_ */
