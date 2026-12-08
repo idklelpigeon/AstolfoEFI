@@ -3,10 +3,30 @@
   SPDX-License-Identifier: BSD-2-Clause-Patent
 **/
 
+#include <Library/IoLib.h>
 #include <Library/PlatformSecLib.h>
+#include <Library/MemoryMapHelperLib.h>
+
+#include "PlatformRegisters.h"
+
+VOID
+EnableFrameBufferWrites ()
+{
+  EFI_STATUS                   Status;
+  EFI_MEMORY_REGION_DESCRIPTOR DeconRegion;
+
+  // Locate "Decon" Memory Region (0x19F00000 on Exynos 2100)
+  Status = LocateMemoryRegionByName ("Decon", &DeconRegion);
+  if (EFI_ERROR (Status)) {
+    return;
+  }
+
+  // Trigger continuous MIPI DSI command-mode frame updates
+  MmioWrite32 (DeconRegion.Address + HW_SW_TRIG_CONTROL, 0x1281);
+}
 
 VOID
 PlatformInitialize ()
 {
-  // Exynos 990 Decon write removed; S-Boot leaves DECON active
+  EnableFrameBufferWrites ();
 }
