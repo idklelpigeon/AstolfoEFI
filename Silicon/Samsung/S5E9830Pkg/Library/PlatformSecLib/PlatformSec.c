@@ -21,8 +21,11 @@ EnableFrameBufferWrites ()
     return;
   }
 
-  // Trigger continuous MIPI DSI command-mode frame updates
-  MmioWrite32 (DeconRegion.Address + HW_SW_TRIG_CONTROL, 0x1281);
+  // Enable continuous command-mode frame updates (Exynos 2100 decon_reg_set_trigger)
+  MmioWrite32 (DeconRegion.Address + HW_SW_TRIG_CONTROL, 0x102);
+
+  // Latch global shadow registers (Exynos 2100 decon_reg_update_req_global)
+  MmioOr32 (DeconRegion.Address + SHADOW_REG_UPDATE_REQ, 0x80000000);
 }
 
 VOID
