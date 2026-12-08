@@ -1,0 +1,15 @@
+[Defines]
+  INF_VERSION                    = 0x0001001A
+  BASE_NAME                      = PlatformMemoryMapLib
+  FILE_GUID                      = 2a3b4c5d-6e7f-8a9b-0c1d-2e3f4a5b6c7d
+  MODULE_TYPE                    = BASE
+  VERSION_STRING                 = 1.0
+  LIBRARY_CLASS                  = PlatformMemoryMapLib
+
+[Sources]
+  PlatformMemoryMapLib.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  SiliciumPkg/SiliciumPkg.dec
+  S5E9840Pkg/S5E9840Pkg.dec
