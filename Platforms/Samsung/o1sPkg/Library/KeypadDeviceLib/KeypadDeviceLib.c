@@ -25,6 +25,7 @@ UINTN gBitmapUnicodeChars[BITMAP_NUM_WORDS(0x7f)] = {0};
 EFI_KEY_DATA gKeyDataPowerDown      = {.Key = {.ScanCode = SCAN_RIGHT,}};
 EFI_KEY_DATA gKeyDataPowerUp        = {.Key = {.ScanCode = SCAN_LEFT,}};
 EFI_KEY_DATA gKeyDataPowerLongpress = {.Key = {.ScanCode = SCAN_ESC,}};
+EFI_KEY_DATA gKeyDataEnter          = {.Key = {.UnicodeChar = CHAR_CARRIAGE_RETURN,}};
 
 #define MS2NS(ms) (((UINT64)(ms)) * 1000000ULL)
 
@@ -46,9 +47,9 @@ KeySetState (
 
   if (UnicodeChar && UnicodeChar < 0x7f) {
     if (Value) {
-      BitmapSet(gBitmapUnicodeChars, ScanCode);
+      BitmapSet(gBitmapUnicodeChars, UnicodeChar);
     } else {
-      BitmapClear(gBitmapUnicodeChars, ScanCode);
+      BitmapClear(gBitmapUnicodeChars, UnicodeChar);
     }
   }
 }
@@ -67,7 +68,7 @@ KeyGetState (
   }
 
   if (UnicodeChar && UnicodeChar < 0x7f) {
-    if (!BitmapTest(gBitmapUnicodeChars, ScanCode)) {
+    if (!BitmapTest(gBitmapUnicodeChars, UnicodeChar)) {
       return FALSE;
     }
   }
@@ -115,26 +116,25 @@ LibKeyUpdateKeyStatus (
 
     case KEYSTATE_PRESSED:
       if (IsPressed) {
-        // Key Repeat
+        // Key Repeat / Longpress
         if (Context->Repeat && Context->Time >= MS2NS(100)) {
           KeypadReturnApi->PushEfikeyBufTail (KeypadReturnApi, &Context->KeyData);
           Context->Time   = 0;
           Context->Repeat = TRUE;
         } else if (!Context->Longpress && Context->Time >= MS2NS(500)) {
-          // Handle Key Combos
-          if (Context->KeyData.Key.UnicodeChar == CHAR_CARRIAGE_RETURN) {
+          // Long-press Volume Down emits Enter (CHAR_CARRIAGE_RETURN) to select menu options
+          if (Context->KeyData.Key.ScanCode == SCAN_DOWN) {
+            KeypadReturnApi->PushEfikeyBufTail (KeypadReturnApi, &gKeyDataEnter);
+          } else if (Context->KeyData.Key.UnicodeChar == CHAR_CARRIAGE_RETURN) {
             if (KeyGetState (SCAN_DOWN, 0)) {
-              // Report SCAN_RIGHT
               KeypadReturnApi->PushEfikeyBufTail (KeypadReturnApi, &gKeyDataPowerDown);
             } else if (KeyGetState (SCAN_UP, 0)) {
-              // Report SCAN_LEFT
               KeypadReturnApi->PushEfikeyBufTail (KeypadReturnApi, &gKeyDataPowerUp);
             } else {
-              // Report SCAN_ESC
               KeypadReturnApi->PushEfikeyBufTail (KeypadReturnApi, &gKeyDataPowerLongpress);
             }
-          } else { // Post first Keyrepeat Event
-            // only Start Keyrepeat if we're not doing a Combo
+          } else {
+            // Start Keyrepeat for Volume Up
             if (!KeyGetState (0, CHAR_CARRIAGE_RETURN)) {
               KeypadReturnApi->PushEfikeyBufTail (KeypadReturnApi, &Context->KeyData);
               Context->Time   = 0;
@@ -146,11 +146,11 @@ LibKeyUpdateKeyStatus (
         }
       } else {
         if (!Context->Longpress) {
-          // We Supressed Down, so Report it Now
+          // Short press: emit SCAN_UP or SCAN_DOWN
           KeypadReturnApi->PushEfikeyBufTail (KeypadReturnApi, &Context->KeyData);
           Context->State = KEYSTATE_LONGPRESS_RELEASE;
         } else if (Context->Time >= MS2NS(10)) {
-          // We Reported another Key Already
+          // Released after longpress/repeat
           Context->Time      = 0;
           Context->Repeat    = FALSE;
           Context->Longpress = FALSE;
