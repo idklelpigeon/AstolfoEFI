@@ -150,61 +150,43 @@ mGpioBanks[] = {
   },
 
   //
-  // ALIVE (Exynos 2100 / S5E9840: gpq0..2=0x00..0x40, gpb5=0x60, gpa0..4=0x80..0x100)
+  // ALIVE (Exynos 2100 / S5E9840: gpa0..4=0x00..0x80, gpq0=0xA0)
   //
   {
     .CtrlNum = 5,
-    .Id      = BANK_ID_Q,
+    .Id      = BANK_ID_A,
     .Number  = 0,
     .Offset  = 0x0
   },
   {
     .CtrlNum = 5,
-    .Id      = BANK_ID_Q,
+    .Id      = BANK_ID_A,
     .Number  = 1,
     .Offset  = 0x20
   },
   {
     .CtrlNum = 5,
-    .Id      = BANK_ID_Q,
+    .Id      = BANK_ID_A,
     .Number  = 2,
     .Offset  = 0x40
   },
   {
     .CtrlNum = 5,
-    .Id      = BANK_ID_B,
-    .Number  = 5,
+    .Id      = BANK_ID_A,
+    .Number  = 3,
     .Offset  = 0x60
   },
   {
     .CtrlNum = 5,
     .Id      = BANK_ID_A,
-    .Number  = 0,
+    .Number  = 4,
     .Offset  = 0x80
   },
   {
     .CtrlNum = 5,
-    .Id      = BANK_ID_A,
-    .Number  = 1,
+    .Id      = BANK_ID_Q,
+    .Number  = 0,
     .Offset  = 0xA0
-  },
-  {
-    .CtrlNum = 5,
-    .Id      = BANK_ID_A,
-    .Number  = 2,
-    .Offset  = 0xC0
-  },
-  {
-    .CtrlNum = 5,
-    .Id      = BANK_ID_A,
-    .Number  = 3,
-    .Offset  = 0xE0
-  },
-  {
-    .CtrlNum = 5,
-    .Id      = BANK_ID_A,
-    .Number  = 4,
-    .Offset  = 0x100
   },
 
   //
