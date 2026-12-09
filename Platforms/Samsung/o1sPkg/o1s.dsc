@@ -27,6 +27,9 @@
 
 !include S5E9840Pkg/S5E9840Pkg.dsc.inc
 
+[PcdsFeatureFlag]
+  gEfiMdeModulePkgTokenSpaceGuid.PcdUnicodeCollation2Support|TRUE
+
 [PcdsFixedAtBuild]
   #
   # DDR Memory
