@@ -72,11 +72,6 @@
   #
   KeypadDeviceLib|o1sPkg/Library/KeypadDeviceLib/KeypadDeviceLib.inf
 
-  #
-  # Reset Library (PSCI over HVC)
-  #
-  ResetSystemLib|ArmPkg/Library/ArmPsciResetSystemLib/ArmPsciResetSystemLib.inf
-
 [Components]
   #
   # ACPI Tables
@@ -94,6 +89,7 @@
   #
   ShellPkg/Application/Shell/Shell.inf {
     <LibraryClasses>
+      ShellLib|ShellPkg/Library/UefiShellLib/UefiShellLib.inf
       ShellCommandLib|ShellPkg/Library/UefiShellCommandLib/UefiShellCommandLib.inf
       NULL|ShellPkg/Library/UefiShellLevel2CommandsLib/UefiShellLevel2CommandsLib.inf
       NULL|ShellPkg/Library/UefiShellLevel1CommandsLib/UefiShellLevel1CommandsLib.inf
