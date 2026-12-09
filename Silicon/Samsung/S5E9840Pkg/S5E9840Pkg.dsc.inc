@@ -85,7 +85,7 @@
   #
   # IO Libraries
   #
-  GpioBankLib|S5E9830Pkg/Library/GpioBankLib/GpioBankLib.inf
+  GpioBankLib|S5E9840Pkg/Library/GpioBankLib/GpioBankLib.inf
   HsI2cLib|S5E9830Pkg/Library/HsI2cLib/HsI2cLib.inf
 
   #
