@@ -105,9 +105,6 @@ READ_LOCK_STATUS   = TRUE
   INF SiliciumPkg/Drivers/KeypadDxe/KeypadDxe.inf
   INF SiliciumPkg/Drivers/KeypadDeviceDxe/KeypadDeviceDxe.inf
 
-  # Unicode Collation
-  INF MdeModulePkg/Universal/Disk/UnicodeCollation/EnglishDxe/EnglishDxe.inf
-
   # UEFI Shell
   INF ShellPkg/Application/Shell/Shell.inf
 
