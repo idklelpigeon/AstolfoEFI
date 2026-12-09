@@ -21,10 +21,10 @@ EnableFrameBufferWrites ()
     return;
   }
 
-  // Enable continuous command-mode frame updates (Exynos 2100 decon_reg_set_trigger)
-  MmioWrite32 (DeconRegion.Address + HW_SW_TRIG_CONTROL, 0x102);
+  // Enable continuous HW TE command-mode frame updates (trig_mode = 0)
+  MmioWrite32 (DeconRegion.Address + HW_SW_TRIG_CONTROL, 0x11);
 
-  // Latch global shadow registers (Exynos 2100 decon_reg_update_req_global)
+  // Latch global shadow registers
   MmioOr32 (DeconRegion.Address + SHADOW_REG_UPDATE_REQ, 0x80000000);
 }
 
