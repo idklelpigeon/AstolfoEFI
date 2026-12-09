@@ -23,6 +23,7 @@
   MsGraphicsPkg/MsGraphicsPkg.dec
   MdeModulePkg/MdeModulePkg.dec
   SiliciumPkg/SiliciumPkg.dec
+  ShellPkg/ShellPkg.dec
 
 [LibraryClasses]
   PcdLib
@@ -31,6 +32,7 @@
   DeviceBootManagerLib
   UefiRuntimeServicesTableLib
   UefiBootServicesTableLib
+  UefiBootManagerLib
   SecureBootHandlerLib
   MemoryAllocationLib
   MsBootOptionsLib
@@ -44,8 +46,10 @@
 [Guids]
   gEfiEndOfDxeEventGroupGuid
   gUsbControllerInitGuid
+  gUefiShellFileGuid
 
 [Protocols]
   gKeypadDeviceProtocolGuid
   gEfiGraphicsOutputProtocolGuid
   gEfiSimpleTextInputExProtocolGuid
+  gEfiLoadedImageProtocolGuid
