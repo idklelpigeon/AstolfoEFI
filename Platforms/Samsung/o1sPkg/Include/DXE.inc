@@ -19,10 +19,11 @@
   INF MdeModulePkg/Universal/Console/ConSplitterDxe/ConSplitterDxe.inf
   INF MdeModulePkg/Universal/Console/GraphicsConsoleDxe/GraphicsConsoleDxe.inf
   INF MdeModulePkg/Universal/HiiDatabaseDxe/HiiDatabaseDxe.inf
+  INF MdeModulePkg/Universal/Disk/UnicodeCollation/EnglishDxe/EnglishDxe.inf
   INF ArmPkg/Drivers/ArmGicDxe/ArmGicDxe.inf
   INF ArmPkg/Drivers/TimerDxe/TimerDxe.inf
   #INF SamsungPkg/Drivers/ChipInfoDxe/ChipInfoDxe.inf
-  #INF SamsungPkg/Drivers/GpioDxe/GpioDxe.inf
+  INF SamsungPkg/Drivers/GpioDxe/GpioDxe.inf
   #INF SamsungPkg/Drivers/UsiDxe/UsiDxe.inf
   #INF SamsungPkg/Drivers/SpeedyDxe/SpeedyDxe.inf
   #INF SamsungPkg/Drivers/HsI2cDxe/HsI2cDxe.inf
