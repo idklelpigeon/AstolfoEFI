@@ -100,6 +100,10 @@ READ_LOCK_CAP      = TRUE
   #  SECTION UI = "DeviceTreeBlob"
   #}
 
+  # Input
+  INF SiliciumPkg/Drivers/KeypadDxe/KeypadDxe.inf
+  INF SiliciumPkg/Drivers/KeypadDeviceDxe/KeypadDeviceDxe.inf
+
   # UEFI Shell
   INF ShellPkg/Application/Shell/Shell.inf
 
