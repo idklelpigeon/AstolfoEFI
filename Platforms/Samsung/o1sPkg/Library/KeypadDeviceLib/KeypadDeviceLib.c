@@ -177,7 +177,7 @@ STATIC KEY_CONTEXT_PRIVATE KeyContextVolumeUp;
 STATIC KEY_CONTEXT_PRIVATE KeyContextVolumeDown;
 STATIC KEY_CONTEXT_PRIVATE KeyContextPower;
 
-STATIC KEY_CONTEXT_PRIVATE *KeyList[] = { &KeyContextVolumeUp, &KeyContextVolumeDown, &KeyContextPower };
+STATIC KEY_CONTEXT_PRIVATE *KeyList[] = { &KeyContextVolumeUp, &KeyContextVolumeDown };
 
 STATIC
 VOID
@@ -220,21 +220,15 @@ KeypadDeviceConstructor ()
   Status = gBS->LocateProtocol (&gEfiGpioProtocolGuid, NULL, (VOID *)&mGpioProtocol);
   if (!EFI_ERROR (Status)) {
     // Configure keys
-    /// Volume Up Button
+    /// Volume Up Button (gpa0-3)
     StaticContext             = KeypadKeyCodeToKeyContext (115);
     StaticContext->BankNumber = 0;
     StaticContext->BankId     = BANK_ID_A;
     StaticContext->Pin        = 0x3;
 
-    /// Volume Down Button
+    /// Volume Down Button (gpa0-4)
     StaticContext             = KeypadKeyCodeToKeyContext (116);
     StaticContext->BankNumber = 0;
-    StaticContext->BankId     = BANK_ID_A;
-    StaticContext->Pin        = 0x4;
-
-    /// Power Button
-    StaticContext             = KeypadKeyCodeToKeyContext (117);
-    StaticContext->BankNumber = 2;
     StaticContext->BankId     = BANK_ID_A;
     StaticContext->Pin        = 0x4;
   } else {
