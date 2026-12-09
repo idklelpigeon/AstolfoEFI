@@ -6,10 +6,11 @@
 #include <Library/TimerLib.h>
 #include <Library/DebugLib.h>
 #include <Library/IoLib.h>
+#include <Library/UefiBootServicesTableLib.h>
 
 #include <Protocol/EFIGpio.h>
 
-EFI_GPIO_PROTOCOL *mGpioProtocol;
+EFI_GPIO_PROTOCOL *mGpioProtocol = NULL;
 
 typedef struct {
   KEY_CONTEXT EfiKeyContext;
@@ -203,37 +204,53 @@ KeypadKeyCodeToKeyContext (UINT32 KeyCode)
   return NULL;
 }
 
+STATIC
+BOOLEAN
+KeypadEnsureGpio (VOID)
+{
+  EFI_STATUS           Status;
+  KEY_CONTEXT_PRIVATE *StaticContext;
+
+  if (mGpioProtocol != NULL) {
+    return TRUE;
+  }
+
+  Status = gBS->LocateProtocol (&gEfiGpioProtocolGuid, NULL, (VOID *)&mGpioProtocol);
+  if (EFI_ERROR (Status) || mGpioProtocol == NULL) {
+    return FALSE;
+  }
+
+  // Volume Up Button (gpa0-3) -> switch CON from 0xF (EINT) to FUNCTION_INPUT (0)
+  StaticContext             = KeypadKeyCodeToKeyContext (115);
+  StaticContext->BankNumber = 0;
+  StaticContext->BankId     = BANK_ID_A;
+  StaticContext->Pin        = 0x3;
+  mGpioProtocol->SetFunction (BANK_ID_A, 0, 0x3, FUNCTION_INPUT);
+
+  // Volume Down Button (gpa0-4) -> switch CON from 0xF (EINT) to FUNCTION_INPUT (0)
+  StaticContext             = KeypadKeyCodeToKeyContext (116);
+  StaticContext->BankNumber = 0;
+  StaticContext->BankId     = BANK_ID_A;
+  StaticContext->Pin        = 0x4;
+  mGpioProtocol->SetFunction (BANK_ID_A, 0, 0x4, FUNCTION_INPUT);
+
+  return TRUE;
+}
+
 RETURN_STATUS
 EFIAPI
 KeypadDeviceConstructor ()
 {
-  EFI_STATUS           Status;
-  KEY_CONTEXT_PRIVATE *StaticContext;
-  UINTN                Index;
+  UINTN Index;
 
   // Reset all keys
   for (Index = 0; Index < (sizeof(KeyList) / sizeof(KeyList[0])); Index++) {
     KeypadInitializeKeyContextPrivate(KeyList[Index]);
   }
 
-  // Locate Gpio Protocol
-  Status = gBS->LocateProtocol (&gEfiGpioProtocolGuid, NULL, (VOID *)&mGpioProtocol);
-  if (!EFI_ERROR (Status)) {
-    // Configure keys
-    /// Volume Up Button (gpa0-3)
-    StaticContext             = KeypadKeyCodeToKeyContext (115);
-    StaticContext->BankNumber = 0;
-    StaticContext->BankId     = BANK_ID_A;
-    StaticContext->Pin        = 0x3;
-
-    /// Volume Down Button (gpa0-4)
-    StaticContext             = KeypadKeyCodeToKeyContext (116);
-    StaticContext->BankNumber = 0;
-    StaticContext->BankId     = BANK_ID_A;
-    StaticContext->Pin        = 0x4;
-  } else {
-    DEBUG ((EFI_D_ERROR, "%a: Failed to Locate GPIO Protocol! Status = %r\n", __FUNCTION__, Status));
-  }
+  // Try locating GPIO protocol now; if GpioDxe hasn't dispatched yet,
+  // KeypadDeviceGetKeys() will retry via KeypadEnsureGpio().
+  KeypadEnsureGpio ();
 
   return RETURN_SUCCESS;
 }
@@ -263,7 +280,7 @@ KeypadDeviceGetKeys (
   EFI_STATUS Status    = EFI_SUCCESS;
   BOOLEAN    IsPressed = FALSE;
 
-  if (mGpioProtocol == NULL) {
+  if (!KeypadEnsureGpio ()) {
     return EFI_SUCCESS;
   }
 
