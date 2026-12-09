@@ -12,7 +12,7 @@
 # defines one flash "device" image.  A flash device image may be one of
 # the following: Removable media bootable image (like a boot floppy
 # image,) an Option ROM image (that would be "flashed" into an add-in
-# card,) a System "Flash"  image (that would be burned into a system's
+# card,) a System "Flash"  image (that would be "burned" into a system's
 # flash) or an Update ("Capsule") image that will be used to update and
 # existing system flash.
 #
@@ -77,7 +77,6 @@ READ_DISABLED_CAP  = TRUE
 READ_ENABLED_CAP   = TRUE
 READ_STATUS        = TRUE
 READ_LOCK_CAP      = TRUE
-READ_LOCK_STATUS   = TRUE
 
   !include Include/APRIORI.inc
   !include Include/DXE.inc
@@ -100,6 +99,9 @@ READ_LOCK_STATUS   = TRUE
   #  SECTION RAW = o1sPkg/FdtBlob/s5e9830-samsung-o1s.dtb
   #  SECTION UI = "DeviceTreeBlob"
   #}
+
+  # UEFI Shell
+  INF ShellPkg/Application/Shell/Shell.inf
 
   !include SamsungPkg/Extra.fdf.inc
 
