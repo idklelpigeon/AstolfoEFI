@@ -38,7 +38,7 @@ jobs:
         if: always()
         run: |
           MODE="${{ github.event.inputs.build_mode || 'DEBUG' }}"
-          sed -n '865,920p' "Build/o1sPkg/${MODE}_CLANGPDB/AARCH64/ShellPkg/Application/Shell/Shell/DEBUG/AutoGen.c"
+          sed -n '900,925p' "Build/o1sPkg/${MODE}_CLANGPDB/AARCH64/ShellPkg/Application/Shell/Shell/DEBUG/AutoGen.c"
 
       - name: Upload build.log on failure
         if: failure()
