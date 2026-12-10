@@ -79,8 +79,8 @@ READ_STATUS        = TRUE
 READ_LOCK_CAP      = TRUE
 READ_LOCK_STATUS   = TRUE
 
-  !include Include/APRIORI.inc
-  !include Include/DXE.inc
+  !include o1sPkg/Include/APRIORI.inc
+  !include o1sPkg/Include/DXE.inc
 
   # RAM Manager
   INF SiliciumPkg/Drivers/RamManagerDxe/RamManagerDxe.inf
@@ -105,6 +105,9 @@ READ_LOCK_STATUS   = TRUE
   INF SiliciumPkg/Drivers/KeypadDxe/KeypadDxe.inf
   INF SiliciumPkg/Drivers/KeypadDeviceDxe/KeypadDeviceDxe.inf
 
+  # Unicode Collation (Required by UEFI Shell)
+  INF MdeModulePkg/Universal/Disk/UnicodeCollation/EnglishDxe/EnglishDxe.inf
+
   # UEFI Shell
   INF ShellPkg/Application/Shell/Shell.inf
 
@@ -124,7 +127,7 @@ WRITE_LOCK_CAP     = TRUE
 WRITE_LOCK_STATUS  = TRUE
 READ_DISABLED_CAP  = TRUE
 READ_ENABLED_CAP   = TRUE
-READ_STATUS        = TRUE
+READ_STATUS       = TRUE
 READ_LOCK_CAP      = TRUE
 READ_LOCK_STATUS   = TRUE
 
