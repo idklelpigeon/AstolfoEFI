@@ -33,6 +33,10 @@ jobs:
         run: |
           python3 build_uefi.py -d o1s -r ${{ github.event.inputs.build_mode }} > build.log 2>&1 || (tail -n 100 build.log && exit 1)
 
+- name: Dump Shell AutoGen.c
+        if: always()
+        run: sed -n '865,920p' Build/o1sPkg/DEBUG_CLANGPDB/AARCH64/ShellPkg/Application/Shell/Shell/DEBUG/AutoGen.c
+
       - name: Upload build.log on failure
         if: failure()
         uses: actions/upload-artifact@v4
