@@ -5,6 +5,7 @@
   SPDX-License-Identifier: BSD-2-Clause-Patent
 **/
 
+#include <Library/PcdLib.h>
 #include <Library/DebugLib.h>
 #include <Library/AcpiTableUpdateLib.h>
 #include <Library/DeviceBootManagerLib.h>
@@ -23,13 +24,13 @@
 #include "BootManager.h"
 
 //
-// Static Variables
+// Global Variables
 //
 STATIC UINTN XPos = 0;
 STATIC UINTN YPos = 0;
 
 //
-// Combo Message
+// BDS Combo Message
 //
 STATIC CONST CHAR8 *ComboMessage = "[Volume Up] Boot Manager";
 
@@ -37,6 +38,12 @@ VOID
 EFIAPI
 PlatformBootManagerBeforeConsole ()
 {
+  // Signal End Of DXE
+  EfiEventGroupSignal (&gEfiEndOfDxeEventGroupGuid);
+
+  // Dispatch Deferred Images
+  EfiBootManagerDispatchDeferredImages ();
+
   // Register Boot Options
   MsBootOptionsLibRegisterDefaultBootOptions ();
 
@@ -46,8 +53,11 @@ PlatformBootManagerBeforeConsole ()
   EfiBootManagerUpdateConsoleVariable (ConOut, (EFI_DEVICE_PATH_PROTOCOL *)&DisplayDevicePath, NULL);
   EfiBootManagerUpdateConsoleVariable (ErrOut, (EFI_DEVICE_PATH_PROTOCOL *)&DisplayDevicePath, NULL);
 
-  // Connect the Consoles
-  EfiBootManagerConnectAllDefaultConsoles ();
+  // Execute Secondary Before Console
+  DeviceBootManagerBeforeConsole (NULL, NULL);
+
+  // Initialise USB controller
+  EfiEventGroupSignal (&gUsbControllerInitGuid);
 }
 
 VOID
@@ -55,23 +65,34 @@ PostGopSetup (OUT EFI_GRAPHICS_OUTPUT_PROTOCOL **GopProtocol)
 {
   EFI_STATUS                    Status;
   EFI_GRAPHICS_OUTPUT_PROTOCOL *LocalGopProtocol;
-  UINT32                        ScreenWidth;
-  UINT32                        ScreenHeight;
 
-  // Locate GOP Protocol
-  Status = gBS->LocateProtocol (&gEfiGraphicsOutputProtocolGuid, NULL, (VOID **)&LocalGopProtocol);
-  if (EFI_ERROR (Status)) {
-    DEBUG ((EFI_D_ERROR, "%a: Failed to Locate GOP Protocol! Status = %r\n", __FUNCTION__, Status));
+  // Verify Parameters
+  if (GopProtocol == NULL) {
     return;
   }
 
-  // Get Screen Resolution
-  ScreenWidth  = LocalGopProtocol->Mode->Info->HorizontalResolution;
-  ScreenHeight = LocalGopProtocol->Mode->Info->VerticalResolution;
+  // Locate GOP Protocol
+  Status = gBS->HandleProtocol (gST->ConsoleOutHandle, &gEfiGraphicsOutputProtocolGuid, (VOID *)&LocalGopProtocol);
+  if (EFI_ERROR (Status) && Status != EFI_UNSUPPORTED) {
+    DEBUG ((EFI_D_ERROR, "%a: Failed to Locate GOP Protocol from Handle! Status = %r\n", __FUNCTION__, Status));
+    return;
+  }
 
-  // Set Combo Message Position
-  XPos = (ScreenWidth - AsciiStrLen (ComboMessage) * EFI_GLYPH_WIDTH) / 2;
-  YPos = ScreenHeight * 48 / 50;
+  // Check Status
+  if (Status == EFI_UNSUPPORTED) {
+    // Locate GOP Protocol
+    Status = gBS->LocateProtocol (&gEfiGraphicsOutputProtocolGuid, NULL, (VOID *)&LocalGopProtocol);
+    if (EFI_ERROR (Status)) {
+      DEBUG ((EFI_D_ERROR, "%a: Failed to Locate GOP Protocol! Status = %r\n", __FUNCTION__, Status));
+      return;
+    }
+
+    // Install GOP Protocol
+    Status = gBS->InstallProtocolInterface (&gST->ConsoleOutHandle, &gEfiGraphicsOutputProtocolGuid, EFI_NATIVE_INTERFACE, LocalGopProtocol);
+    if (EFI_ERROR (Status)) {
+      DEBUG ((EFI_D_ERROR, "Failed to Install GOP Protocol onto \"ConsoleOutHandle\"! Status = %r\n", Status));
+    }
+  }
 
   // Pass GOP Protocol
   *GopProtocol = LocalGopProtocol;
@@ -81,10 +102,10 @@ VOID
 EFIAPI
 PlatformBootManagerAfterConsole ()
 {
-  EFI_STATUS                    Status;
-  EFI_GRAPHICS_OUTPUT_PROTOCOL *GopProtocol;
+  EFI_STATUS                    Status      = EFI_SUCCESS;
+  EFI_GRAPHICS_OUTPUT_PROTOCOL *GopProtocol = NULL;
 
-  // Setup GOP
+  // Post Setup GOP
   PostGopSetup (&GopProtocol);
 
   // Display Boot Logo
@@ -96,15 +117,61 @@ PlatformBootManagerAfterConsole ()
   // Register Key Callback
   Status = RegisterKeyCallback ((EFI_DEVICE_PATH_PROTOCOL *)&KeypadDevicePath);
   if (!EFI_ERROR (Status) && GopProtocol != NULL) {
-    // Draw Combo Message
-    PrintAt (XPos, YPos, ComboMessage);
+    // Set Screen Resolution
+    UINT32 ScreenWidth  = GopProtocol->Mode->Info->HorizontalResolution;
+    UINT32 ScreenHeight = GopProtocol->Mode->Info->VerticalResolution;
+
+    // Set Combo Message Position
+    XPos = (ScreenWidth - AsciiStrLen (ComboMessage) * EFI_GLYPH_WIDTH) / 2;
+    YPos = ScreenHeight * 48 / 50;
   }
 
-  // Handle Secure Boot
-  HandleSecureBoot ();
+  // Execute Secondary After Console
+  DeviceBootManagerAfterConsole ();
+}
 
-  // Register USB Init Event
-  RegisterUsbInitEvent ();
+VOID
+EFIAPI
+PlatformBootManagerOnDemandConInConnect ()
+{
+  // Execute Secondary On Demand
+  DeviceBootManagerOnDemandConInConnect ();
+}
+
+VOID
+EFIAPI
+PlatformBootManagerProcessBootCompletion (OUT EFI_BOOT_MANAGER_LOAD_OPTION *BootOption)
+{
+  return;
+}
+
+VOID
+EFIAPI
+PlatformBootManagerPriorityBoot (IN OUT UINT16 **BootNext)
+{
+  EFI_STATUS                   Status;
+  EFI_BOOT_MANAGER_LOAD_OPTION LoadOption;
+  BOOLEAN                      BootManagerFlag;
+
+  // Unregister Key Callback
+  UnregisterKeyCallback ();
+
+  // Get Boot Manager Flag
+  BootManagerFlag = EnterBootManager ();
+  if (BootManagerFlag == FALSE) {
+    return;
+  }
+
+  // Get Boot Manager Load Option
+  Status = MsBootOptionsLibGetBootManagerMenu (&LoadOption, NULL);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR, "%a: Failed to get Boot Manager Load Option! Status = %r", __FUNCTION__, Status));
+    return;
+  }
+
+  // Execute Boot Manager Load Option
+  EfiBootManagerBoot           (&LoadOption);
+  EfiBootManagerFreeLoadOption (&LoadOption);
 }
 
 VOID
@@ -113,13 +180,25 @@ PlatformBootManagerWaitCallback (IN UINT16 TimeoutRemain)
 {
   EFI_GRAPHICS_OUTPUT_BLT_PIXEL Color;
 
-  // Set Progress Bar Color
-  Color.Red   = 255;
-  Color.Green = 255;
-  Color.Blue  = 255;
+  // Verify Combo Message Position
+  if (XPos == 0 && YPos == 0) {
+    return;
+  }
 
-  // Draw Progress Bar
-  DrawProgressBar (Color, TimeoutRemain);
+  // Get Timeout Time
+  UINT16 Timeout = PcdGet16 (PcdPlatformBootTimeOut);
+
+  // Check Remaining Timeout
+  if (TimeoutRemain == Timeout || TimeoutRemain == 0) {
+    // Set Draw Color
+    UINT8 DrawColor = (TimeoutRemain == Timeout) ? 0xFF : 0x00;
+
+    // Set GOP Draw Color
+    Color.Red = Color.Green = Color.Blue = DrawColor;
+
+    // Print Combo Message
+    AsciiPrintXY (XPos, YPos, &Color, NULL, ComboMessage);
+  }
 }
 
 VOID
@@ -128,7 +207,7 @@ PlatformBootManagerUnableToBoot ()
 {
   EFI_STATUS Status;
 
-  // Execute Secondary BDS Entry
+  // Execute Secondary Unable To Boot
   DeviceBootManagerUnableToBoot ();
 
   // Display No Boot OS Logo
@@ -147,23 +226,17 @@ PlatformBootManagerUnableToBoot ()
 
 VOID
 EFIAPI
-PlatformBootManagerProcessBootCompletion (OUT EFI_BOOT_MANAGER_LOAD_OPTION *BootOption)
-{
-  return;
-}
-
-VOID
-EFIAPI
 PlatformBootManagerBdsEntry ()
 {
   EFI_STATUS Status;
+
+  // Setup Secure Boot
+  Status = SetupSecureBoot ();
+  ASSERT_EFI_ERROR (Status);
 
   // Update ACPI Tables
   UpdateAcpiTables ();
 
   // Execute Secondary BDS Entry
   DeviceBootManagerBdsEntry ();
-
-  // Unregister Key Callback
-  UnregisterKeyCallback ();
 }
