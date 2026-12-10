@@ -17,7 +17,11 @@
 #include <Library/MsBootOptionsLib.h>
 #include <Library/BootGraphicsLib.h>
 #include <Library/BootGraphics.h>
+#include <Library/DevicePathLib.h>
 #include <Library/PrintLib.h>
+
+#include <Protocol/LoadedImage.h>
+#include <Guid/ShellLib.h>
 
 #include <Configuration/BootDevices.h>
 
@@ -34,6 +38,61 @@ STATIC UINTN YPos = 0;
 //
 STATIC CONST CHAR8 *ComboMessage = "[Volume Up] Boot Manager";
 
+STATIC
+VOID
+RegisterFvShellBootOption (
+  VOID
+  )
+{
+  EFI_STATUS                        Status;
+  EFI_BOOT_MANAGER_LOAD_OPTION      NewOption;
+  EFI_BOOT_MANAGER_LOAD_OPTION      *BootOptions;
+  UINTN                             BootOptionCount;
+  MEDIA_FW_VOL_FILEPATH_DEVICE_PATH FileNode;
+  EFI_DEVICE_PATH_PROTOCOL          *DevicePath;
+  EFI_LOADED_IMAGE_PROTOCOL         *LoadedImage;
+
+  Status = gBS->HandleProtocol (
+                  gImageHandle,
+                  &gEfiLoadedImageProtocolGuid,
+                  (VOID **)&LoadedImage
+                  );
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR, "%a: Failed to locate LoadedImageProtocol! Status = %r\n", __FUNCTION__, Status));
+    return;
+  }
+
+  EfiInitializeFwVolDevicepathNode (&FileNode, &gUefiShellFileGuid);
+  DevicePath = AppendDevicePathNode (
+                 DevicePathFromHandle (LoadedImage->DeviceHandle),
+                 (EFI_DEVICE_PATH_PROTOCOL *)&FileNode
+                 );
+  if (DevicePath == NULL) {
+    return;
+  }
+
+  Status = EfiBootManagerInitializeLoadOption (
+             &NewOption,
+             LoadOptionNumberUnassigned,
+             LoadOptionTypeBoot,
+             LOAD_OPTION_ACTIVE,
+             L"UEFI Shell",
+             DevicePath,
+             NULL,
+             0
+             );
+  if (!EFI_ERROR (Status)) {
+    BootOptions = EfiBootManagerGetLoadOptions (&BootOptionCount, LoadOptionTypeBoot);
+    if (EfiBootManagerFindLoadOption (&NewOption, BootOptions, BootOptionCount) == -1) {
+      EfiBootManagerAddLoadOptionVariable (&NewOption, (UINTN)-1);
+    }
+    EfiBootManagerFreeLoadOptions (BootOptions, BootOptionCount);
+    EfiBootManagerFreeLoadOption (&NewOption);
+  }
+
+  FreePool (DevicePath);
+}
+
 VOID
 EFIAPI
 PlatformBootManagerBeforeConsole ()
@@ -46,6 +105,7 @@ PlatformBootManagerBeforeConsole ()
 
   // Register Boot Options
   MsBootOptionsLibRegisterDefaultBootOptions ();
+  RegisterFvShellBootOption ();
 
   // Register Console Variables
   EfiBootManagerUpdateConsoleVariable (ConIn,  (EFI_DEVICE_PATH_PROTOCOL *)&KeypadDevicePath,  NULL);
@@ -90,7 +150,7 @@ PostGopSetup (OUT EFI_GRAPHICS_OUTPUT_PROTOCOL **GopProtocol)
     // Install GOP Protocol
     Status = gBS->InstallProtocolInterface (&gST->ConsoleOutHandle, &gEfiGraphicsOutputProtocolGuid, EFI_NATIVE_INTERFACE, LocalGopProtocol);
     if (EFI_ERROR (Status)) {
-      DEBUG ((EFI_D_ERROR, "%a: Failed to Install GOP Protocol onto \"ConsoleOutHandle\"! Status = %r\n", __FUNCTION__, Status));
+      DEBUG ((EFI_D_ERROR, "Failed to Install GOP Protocol onto \"ConsoleOutHandle\"! Status = %r\n", Status));
     }
   }
 
@@ -219,9 +279,6 @@ PlatformBootManagerUnableToBoot ()
 
   // Wait 10s
   gBS->Stall (10000000);
-
-  // Shutdown
-  gRT->ResetSystem (EfiResetShutdown, EFI_SUCCESS, 0, NULL);
 
   // Do Cpu Dead Loop
   CpuDeadLoop ();
