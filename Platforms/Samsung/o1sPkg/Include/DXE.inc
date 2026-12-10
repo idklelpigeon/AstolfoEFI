@@ -1,4 +1,4 @@
-  INF MdeModulePkg/Core/Dxe/DxeMain.inf
+INF MdeModulePkg/Core/Dxe/DxeMain.inf
   INF MdeModulePkg/Universal/PCD/Dxe/Pcd.inf
   INF ArmPkg/Drivers/CpuDxe/CpuDxe.inf
   INF MdeModulePkg/Core/RuntimeDxe/RuntimeDxe.inf
@@ -22,12 +22,13 @@
   INF MdeModulePkg/Universal/Disk/UnicodeCollation/EnglishDxe/EnglishDxe.inf
   INF ArmPkg/Drivers/ArmGicDxe/ArmGicDxe.inf
   INF ArmPkg/Drivers/TimerDxe/TimerDxe.inf
-  #INF SamsungPkg/Drivers/ChipInfoDxe/ChipInfoDxe.inf
+  INF SamsungPkg/Drivers/ChipInfoDxe/ChipInfoDxe.inf
   INF SamsungPkg/Drivers/GpioDxe/GpioDxe.inf
   #INF SamsungPkg/Drivers/UsiDxe/UsiDxe.inf
   #INF SamsungPkg/Drivers/SpeedyDxe/SpeedyDxe.inf
   #INF SamsungPkg/Drivers/HsI2cDxe/HsI2cDxe.inf
   #INF SamsungPkg/Drivers/PmicDxe/PmicDxe.inf
+  INF SamsungPkg/Drivers/UsbfnDwc3Dxe/UsbfnDwc3Dxe.inf
 
 !if $(USE_CUSTOM_DISPLAY_DRIVER) == 0
   INF SiliciumPkg/Drivers/SimpleFbDxe/SimpleFbDxe.inf
