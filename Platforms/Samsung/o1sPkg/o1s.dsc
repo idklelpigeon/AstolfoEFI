@@ -82,6 +82,17 @@
   #o1s/AcpiTables.inf
 
   #
+  # Input
+  #
+  SiliciumPkg/Drivers/KeypadDxe/KeypadDxe.inf
+  SiliciumPkg/Drivers/KeypadDeviceDxe/KeypadDeviceDxe.inf
+
+  #
+  # Unicode Collation (Required by UEFI Shell)
+  #
+  MdeModulePkg/Universal/Disk/UnicodeCollation/EnglishDxe/EnglishDxe.inf
+
+  #
   # UEFI Shell
   #
   ShellPkg/Application/Shell/Shell.inf {
