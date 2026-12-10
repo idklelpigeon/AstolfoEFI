@@ -156,9 +156,9 @@ UsbfnGetFrameLengthAdjust (OUT USBFN_PLATFORM_DATA *PlatformData)
   UINT8                   MinorRevision = 1;
 
   Status = gBS->LocateProtocol (&gEfiChipInfoProtocolGuid, NULL, (VOID *)&ChipInfo);
-  ASSERT_EFI_ERROR (Status);
-
-  ChipInfo->GetRevision (&MajorRevision, &MinorRevision);
+  if (!EFI_ERROR (Status) && ChipInfo != NULL) {
+    ChipInfo->GetRevision (&MajorRevision, &MinorRevision);
+  }
 
   PlatformData->FrameLengthAdjustMask = DWC3_GFLADJ_30MHZ_MASK |
                                         DWC3_GFLADJ_REFCLK_240MHZ_DECR_MASK |
@@ -250,7 +250,6 @@ UsbfnPlatformPhyInit (VOID)
   UsbPhySoftResetDeassert ();
   gBS->Stall (75);
   UsbPhyPipe3Override ();
-
 
   Register  = MmioRead32 (EXYNOS9840_USBDRD_CTRL_BASE + EXYNOS_USBCON_LINK_PORT);
   Register |= LINKPORT_HUB_PORT_SEL_OCD_U3 | LINKPORT_HUB_PORT_SEL_OCD_U2;
