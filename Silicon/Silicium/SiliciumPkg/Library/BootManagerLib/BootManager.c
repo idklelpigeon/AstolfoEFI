@@ -17,7 +17,11 @@
 #include <Library/MsBootOptionsLib.h>
 #include <Library/BootGraphicsLib.h>
 #include <Library/BootGraphics.h>
+#include <Library/DevicePathLib.h>
 #include <Library/PrintLib.h>
+
+#include <Protocol/FirmwareVolume2.h>
+#include <Guid/ShellLib.h>
 
 #include <Configuration/BootDevices.h>
 
@@ -33,6 +37,92 @@ STATIC UINTN YPos = 0;
 // BDS Combo Message
 //
 STATIC CONST CHAR8 *ComboMessage = "[Volume Up] Boot Manager";
+
+STATIC
+VOID
+RegisterFvShellBootOption (
+  VOID
+  )
+{
+  EFI_STATUS                        Status;
+  EFI_BOOT_MANAGER_LOAD_OPTION      NewOption;
+  EFI_BOOT_MANAGER_LOAD_OPTION      *BootOptions;
+  UINTN                             BootOptionCount;
+  EFI_HANDLE                        *HandleBuffer;
+  UINTN                             HandleCount;
+  UINTN                             Index;
+  EFI_FIRMWARE_VOLUME2_PROTOCOL     *Fv;
+  EFI_FV_FILETYPE                   FileType;
+  EFI_FV_FILE_ATTRIBUTES            Attributes;
+  UINT32                            AuthenticationStatus;
+  UINTN                             FileSize;
+  MEDIA_FW_VOL_FILEPATH_DEVICE_PATH FileNode;
+  EFI_DEVICE_PATH_PROTOCOL          *DevicePath;
+
+  Status = gBS->LocateHandleBuffer (
+                  ByProtocol,
+                  &gEfiFirmwareVolume2ProtocolGuid,
+                  NULL,
+                  &HandleCount,
+                  &HandleBuffer
+                  );
+  if (EFI_ERROR (Status)) {
+    return;
+  }
+
+  for (Index = 0; Index < HandleCount; Index++) {
+    Status = gBS->HandleProtocol (
+                    HandleBuffer[Index],
+                    &gEfiFirmwareVolume2ProtocolGuid,
+                    (VOID **)&Fv
+                    );
+    if (EFI_ERROR (Status)) {
+      continue;
+    }
+
+    FileSize = 0;
+    Status = Fv->ReadFile (
+                   Fv,
+                   &gUefiShellFileGuid,
+                   NULL,
+                   &FileSize,
+                   &FileType,
+                   &Attributes,
+                   &AuthenticationStatus
+                   );
+    if (!EFI_ERROR (Status)) {
+      EfiInitializeFwVolDevicepathNode (&FileNode, &gUefiShellFileGuid);
+      DevicePath = AppendDevicePathNode (
+                     DevicePathFromHandle (HandleBuffer[Index]),
+                     (EFI_DEVICE_PATH_PROTOCOL *)&FileNode
+                     );
+      if (DevicePath != NULL) {
+        Status = EfiBootManagerInitializeLoadOption (
+                   &NewOption,
+                   LoadOptionNumberUnassigned,
+                   LoadOptionTypeBoot,
+                   LOAD_OPTION_ACTIVE,
+                   L"UEFI Shell",
+                   DevicePath,
+                   NULL,
+                   0
+                   );
+        if (!EFI_ERROR (Status)) {
+          BootOptions = EfiBootManagerGetLoadOptions (&BootOptionCount, LoadOptionTypeBoot);
+          if (EfiBootManagerFindLoadOption (&NewOption, BootOptions, BootOptionCount) == -1) {
+            EfiBootManagerAddLoadOptionVariable (&NewOption, (UINTN)-1);
+          }
+          EfiBootManagerFreeLoadOptions (BootOptions, BootOptionCount);
+          EfiBootManagerFreeLoadOption (&NewOption);
+        }
+        FreePool (DevicePath);
+      }
+      break;
+    }
+  }
+
+  FreePool (HandleBuffer);
+}
 
 VOID
 EFIAPI
@@ -113,6 +203,9 @@ PlatformBootManagerAfterConsole ()
   if (EFI_ERROR (Status)) {
     DEBUG ((EFI_D_ERROR, "%a: Failed to Display Boot Logo! Status = %r\n", __FUNCTION__, Status));
   }
+
+  // Register UEFI Shell Boot Option
+  RegisterFvShellBootOption ();
 
   // Register Key Callback
   Status = RegisterKeyCallback ((EFI_DEVICE_PATH_PROTOCOL *)&KeypadDevicePath);
