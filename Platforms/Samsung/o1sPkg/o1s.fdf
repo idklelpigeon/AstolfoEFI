@@ -75,7 +75,7 @@ WRITE_LOCK_CAP     = TRUE
 WRITE_LOCK_STATUS  = TRUE
 READ_DISABLED_CAP  = TRUE
 READ_ENABLED_CAP   = TRUE
-READ_STATUS        = TRUE
+READ_STATUS       = TRUE
 READ_LOCK_CAP      = TRUE
 READ_LOCK_STATUS   = TRUE
 
@@ -104,9 +104,6 @@ READ_LOCK_STATUS   = TRUE
   # Input
   INF SiliciumPkg/Drivers/KeypadDxe/KeypadDxe.inf
   INF SiliciumPkg/Drivers/KeypadDeviceDxe/KeypadDeviceDxe.inf
-
-  # Unicode Collation (Required by UEFI Shell)
-  INF MdeModulePkg/Universal/Disk/UnicodeCollation/EnglishDxe/EnglishDxe.inf
 
   # UEFI Shell
   INF ShellPkg/Application/Shell/Shell.inf
