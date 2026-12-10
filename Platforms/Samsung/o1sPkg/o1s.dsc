@@ -27,7 +27,7 @@
 
 !include S5E9840Pkg/S5E9840Pkg.dsc.inc
 
-[PcdsFeatureFlag]
+[PcdsFeatureFlag.common]
   gEfiMdeModulePkgTokenSpaceGuid.PcdUnicodeCollation2Support|TRUE
 
 [PcdsFixedAtBuild]
@@ -90,7 +90,10 @@
   #
   # Unicode Collation (Required by UEFI Shell)
   #
-  MdeModulePkg/Universal/Disk/UnicodeCollation/EnglishDxe/EnglishDxe.inf
+  MdeModulePkg/Universal/Disk/UnicodeCollation/EnglishDxe/EnglishDxe.inf {
+    <PcdsFeatureFlag>
+      gEfiMdeModulePkgTokenSpaceGuid.PcdUnicodeCollation2Support|TRUE
+  }
 
   #
   # UEFI Shell
