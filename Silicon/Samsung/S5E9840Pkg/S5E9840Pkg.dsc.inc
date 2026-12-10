@@ -102,7 +102,7 @@
   #
   # USB Libraries
   #
-  PlatformUsbfnLib|S5E9830Pkg/Library/PlatformUsbfnLib/PlatformUsbfnLib.inf
+  PlatformUsbfnLib|S5E9840Pkg/Library/PlatformUsbfnLib/PlatformUsbfnLib.inf
 
   #
   # Samsung Libraries
