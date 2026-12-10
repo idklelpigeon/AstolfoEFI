@@ -1,6 +1,9 @@
 name: Build Mu-Silicium (o1s)
 
 on:
+  push:
+    branches:
+      - exynos2100-o1s
   workflow_dispatch:
     inputs:
       build_mode:
@@ -23,19 +26,19 @@ jobs:
 
       - name: Setup Build Environment
         run: |
-          sudo sed -i 's|http://.*archive.ubuntu.com/ubuntu|http://azure.archive.ubuntu.com/ubuntu|g' /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null || true
-          echo 'Acquire::ForceIPv4 "true";' | sudo tee /etc/apt/apt.conf.d/99force-ipv4
-          echo 'Acquire::Retries "3";' | sudo tee -a /etc/apt/apt.conf.d/99force-ipv4
           sudo apt-get update
           ./setup_env.sh -p apt
 
       - name: Build UEFI for o1s
         run: |
-          python3 build_uefi.py -d o1s -r ${{ github.event.inputs.build_mode }} > build.log 2>&1 || (tail -n 100 build.log && exit 1)
+          MODE="${{ github.event.inputs.build_mode || 'DEBUG' }}"
+          python3 build_uefi.py -d o1s -r "$MODE" > build.log 2>&1 || (tail -n 100 build.log && exit 1)
 
-- name: Dump Shell AutoGen.c
+      - name: Dump Shell AutoGen.c
         if: always()
-        run: sed -n '865,920p' Build/o1sPkg/DEBUG_CLANGPDB/AARCH64/ShellPkg/Application/Shell/Shell/DEBUG/AutoGen.c
+        run: |
+          MODE="${{ github.event.inputs.build_mode || 'DEBUG' }}"
+          sed -n '865,920p' "Build/o1sPkg/${MODE}_CLANGPDB/AARCH64/ShellPkg/Application/Shell/Shell/DEBUG/AutoGen.c"
 
       - name: Upload build.log on failure
         if: failure()
@@ -47,5 +50,5 @@ jobs:
       - name: Upload Mu-o1s.img
         uses: actions/upload-artifact@v4
         with:
-          name: Mu-o1s-${{ github.event.inputs.build_mode }}
+          name: Mu-o1s-${{ github.event.inputs.build_mode || 'DEBUG' }}
           path: "**/Mu-o1s*.img"
