@@ -32,6 +32,10 @@
 STATIC UINTN XPos = 0;
 STATIC UINTN YPos = 0;
 
+STATIC EFI_GUID mPlatformBootManagerProtocolGuid = {
+  0xaa17add4, 0x756c, 0x460d, { 0x94, 0xb8, 0x43, 0x88, 0xd7, 0xfb, 0x3e, 0x24 }
+};
+
 //
 // BDS Combo Message
 //
@@ -127,6 +131,20 @@ VOID
 EFIAPI
 PlatformBootManagerBeforeConsole ()
 {
+  EFI_STATUS  Status;
+  VOID        *Interface;
+
+  // Ensure PlatformBootManagerProtocol is published for UEFI applications (e.g. Shell)
+  Status = gBS->LocateProtocol (&mPlatformBootManagerProtocolGuid, NULL, &Interface);
+  if (EFI_ERROR (Status)) {
+    gBS->InstallProtocolInterface (
+           &gImageHandle,
+           &mPlatformBootManagerProtocolGuid,
+           EFI_NATIVE_INTERFACE,
+           NULL
+           );
+  }
+
   // Signal End Of DXE
   EfiEventGroupSignal (&gEfiEndOfDxeEventGroupGuid);
 
