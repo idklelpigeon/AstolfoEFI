@@ -21,7 +21,6 @@
 #include <Library/PrintLib.h>
 
 #include <Protocol/FirmwareVolume2.h>
-#include <Guid/ShellLib.h>
 
 #include <Configuration/BootDevices.h>
 
