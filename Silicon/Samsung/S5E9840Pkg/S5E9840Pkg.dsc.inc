@@ -96,7 +96,7 @@
   #
   # Storage Libraries
   #
-  PlatformUfsLib|S5E9830Pkg/Library/PlatformUfsLib/PlatformUfsLib.inf
+  PlatformUfsLib|S5E9840Pkg/Library/PlatformUfsLib/PlatformUfsLib.inf
   PlatformMshcLib|S5E9830Pkg/Library/PlatformMshcLib/PlatformMshcLib.inf
 
   #
