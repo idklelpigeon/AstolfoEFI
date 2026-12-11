@@ -28,6 +28,7 @@ INF MdeModulePkg/Core/Dxe/DxeMain.inf
   #INF SamsungPkg/Drivers/SpeedyDxe/SpeedyDxe.inf
   #INF SamsungPkg/Drivers/HsI2cDxe/HsI2cDxe.inf
   #INF SamsungPkg/Drivers/PmicDxe/PmicDxe.inf
+  INF SamsungPkg/Drivers/UfsDxe/UfsDxe.inf
   INF SamsungPkg/Drivers/UsbfnDwc3Dxe/UsbfnDwc3Dxe.inf
   INF SiliciumPkg/Drivers/UsbMsdDxe/UsbMsdDxe.inf
 
