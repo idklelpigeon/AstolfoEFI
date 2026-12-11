@@ -257,7 +257,7 @@ RegisterMassStorageBootOptionFirst (VOID)
              0
              );
   if (EFI_ERROR (Status)) {
-    DEBUG ((EFI_D_ERROR, "%a: Failed to create Mass Storage Mode boot option! Status = %r\\n", __FUNCTION__, Status));
+    DEBUG ((EFI_D_ERROR, "%a: Failed to create Mass Storage Mode boot option! Status = %r\n", __FUNCTION__, Status));
     return;
   }
 
@@ -272,7 +272,7 @@ RegisterMassStorageBootOptionFirst (VOID)
                  LoadOptionTypeBoot
                  );
       if (EFI_ERROR (Status)) {
-        DEBUG ((EFI_D_WARN, "%a: Failed to remove previous Mass Storage Mode option! Status = %r\\n", __FUNCTION__, Status));
+        DEBUG ((EFI_D_WARN, "%a: Failed to remove previous Mass Storage Mode option! Status = %r\n", __FUNCTION__, Status));
       }
     }
   }
@@ -284,7 +284,7 @@ RegisterMassStorageBootOptionFirst (VOID)
   // Insert at BootOrder[0], ahead of Shell.efi and all other options.
   Status = EfiBootManagerAddLoadOptionVariable (&NewOption, 0);
   if (EFI_ERROR (Status)) {
-    DEBUG ((EFI_D_ERROR, "%a: Failed to put Mass Storage Mode first in BootOrder! Status = %r\\n", __FUNCTION__, Status));
+    DEBUG ((EFI_D_ERROR, "%a: Failed to put Mass Storage Mode first in BootOrder! Status = %r\n", __FUNCTION__, Status));
   }
 
   EfiBootManagerFreeLoadOption (&NewOption);
