@@ -6,11 +6,11 @@
 #include <Library/TimerLib.h>
 #include <Library/DebugLib.h>
 #include <Library/IoLib.h>
-#include <Library/UefiBootServicesTableLib.h>
+#define EXYNOS9840_GPA0_CON  0x15850000ULL
+#define EXYNOS9840_GPA0_DAT  0x15850004ULL
+#define GPA0_KEY_PIN_MASK    ((0xFU << 12) | (0xFU << 16))
 
-#include <Protocol/EFIGpio.h>
-
-EFI_GPIO_PROTOCOL *mGpioProtocol = NULL;
+STATIC BOOLEAN mGpa0Configured = FALSE;
 
 typedef struct {
   KEY_CONTEXT EfiKeyContext;
@@ -205,44 +205,26 @@ KeypadKeyCodeToKeyContext (UINT32 KeyCode)
 }
 
 STATIC
-BOOLEAN
-KeypadEnsureGpio (VOID)
+VOID
+KeypadEnsureGpa0 (VOID)
 {
-  EFI_STATUS           Status;
-  KEY_CONTEXT_PRIVATE *StaticContext;
-  BOOLEAN              VolUpRaw = FALSE;
-  BOOLEAN              VolDnRaw = FALSE;
+  UINT32 Con;
+  UINT32 Dat;
 
-  if (mGpioProtocol != NULL) {
-    return TRUE;
+  if (mGpa0Configured) {
+    return;
   }
 
-  Status = gBS->LocateProtocol (&gEfiGpioProtocolGuid, NULL, (VOID *)&mGpioProtocol);
-  if (EFI_ERROR (Status) || mGpioProtocol == NULL) {
-    return FALSE;
-  }
+  // GPA0[3] = Volume Up, GPA0[4] = Volume Down. Select GPIO input
+  // by clearing only the two 4-bit function fields; retain pull settings.
+  Con = MmioRead32 (EXYNOS9840_GPA0_CON);
+  Con &= ~GPA0_KEY_PIN_MASK;
+  MmioWrite32 (EXYNOS9840_GPA0_CON, Con);
+  mGpa0Configured = TRUE;
 
-  // Volume Up Button (gpa0-3) -> enable pull-up and switch CON to FUNCTION_INPUT (0)
-  StaticContext             = KeypadKeyCodeToKeyContext (115);
-  StaticContext->BankNumber = 0;
-  StaticContext->BankId     = BANK_ID_A;
-  StaticContext->Pin        = 0x3;
-  mGpioProtocol->SetPull (BANK_ID_A, 0, 0x3, PULL_UP);
-  mGpioProtocol->SetFunction (BANK_ID_A, 0, 0x3, FUNCTION_INPUT);
-
-  // Volume Down Button (gpa0-4) -> enable pull-up and switch CON to FUNCTION_INPUT (0)
-  StaticContext             = KeypadKeyCodeToKeyContext (116);
-  StaticContext->BankNumber = 0;
-  StaticContext->BankId     = BANK_ID_A;
-  StaticContext->Pin        = 0x4;
-  mGpioProtocol->SetPull (BANK_ID_A, 0, 0x4, PULL_UP);
-  mGpioProtocol->SetFunction (BANK_ID_A, 0, 0x4, FUNCTION_INPUT);
-
-  mGpioProtocol->GetState (BANK_ID_A, 0, 0x3, &VolUpRaw);
-  mGpioProtocol->GetState (BANK_ID_A, 0, 0x4, &VolDnRaw);
-  DEBUG ((EFI_D_ERROR, "Keypad GPA0: VolUp=%d VolDn=%d\n", VolUpRaw, VolDnRaw));
-
-  return TRUE;
+  Dat = MmioRead32 (EXYNOS9840_GPA0_DAT);
+  DEBUG ((EFI_D_ERROR, "Keypad GPA0_DAT=0x%x (VolUp=%d VolDn=%d)\\n",
+    Dat, (Dat & (1U << 3)) ? 1 : 0, (Dat & (1U << 4)) ? 1 : 0));
 }
 
 RETURN_STATUS
@@ -256,9 +238,8 @@ KeypadDeviceConstructor ()
     KeypadInitializeKeyContextPrivate(KeyList[Index]);
   }
 
-  // Try locating GPIO protocol now; if GpioDxe hasn't dispatched yet,
-  // KeypadDeviceGetKeys() will retry via KeypadEnsureGpio().
-  KeypadEnsureGpio ();
+  // Configure the Exynos GPA0 volume-key pins directly.
+  KeypadEnsureGpa0 ();
 
   return RETURN_SUCCESS;
 }
@@ -286,22 +267,17 @@ KeypadDeviceGetKeys (
   KEYPAD_RETURN_API      *KeypadReturnApi,
   UINT64                  Delta)
 {
-  EFI_STATUS Status    = EFI_SUCCESS;
-  BOOLEAN    IsPressed = FALSE;
+  UINT32 Dat;
 
-  if (!KeypadEnsureGpio ()) {
-    return EFI_SUCCESS;
-  }
+  KeypadEnsureGpa0 ();
+  Dat = MmioRead32 (EXYNOS9840_GPA0_DAT);
 
   for (UINTN Index = 0; Index < (sizeof(KeyList) / sizeof(KeyList[0])); Index++) {
     KEY_CONTEXT_PRIVATE *Context = KeyList[Index];
+    UINTN Pin = (Index == 0) ? 3 : 4;
+    BOOLEAN IsPressed = ((Dat & (1U << Pin)) == 0);
 
-    Status = mGpioProtocol->GetState (Context->BankId, Context->BankNumber, Context->Pin, &IsPressed);
-    if (EFI_ERROR (Status)) {
-      return Status;
-    }
-
-    LibKeyUpdateKeyStatus (&Context->EfiKeyContext, KeypadReturnApi, !IsPressed, Delta);
+    LibKeyUpdateKeyStatus (&Context->EfiKeyContext, KeypadReturnApi, IsPressed, Delta);
   }
 
   return EFI_SUCCESS;
