@@ -122,8 +122,8 @@ LibKeyUpdateKeyStatus (
           Context->Time   = 0;
           Context->Repeat = TRUE;
         } else if (!Context->Longpress && Context->Time >= MS2NS(500)) {
-          // Long-press Volume Down emits Enter (CHAR_CARRIAGE_RETURN) to select menu options
-          if (Context->KeyData.Key.ScanCode == SCAN_DOWN) {
+          // Long-press Volume Up emits Enter (CHAR_CARRIAGE_RETURN) to select menu options
+          if (Context->KeyData.Key.ScanCode == SCAN_UP) {
             KeypadReturnApi->PushEfikeyBufTail (KeypadReturnApi, &gKeyDataEnter);
           } else if (Context->KeyData.Key.UnicodeChar == CHAR_CARRIAGE_RETURN) {
             if (KeyGetState (SCAN_DOWN, 0)) {
