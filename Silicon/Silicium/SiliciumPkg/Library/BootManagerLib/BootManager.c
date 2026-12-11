@@ -82,8 +82,8 @@ StallBeforeMassStorageBootOption (
       }
 
       if (IsMassStorageBootOption (&BootOptions[Index])) {
-        DEBUG ((EFI_D_ERROR, "[o1s] Mass Storage Mode is next in BootOrder; pausing 5 seconds before launch.\n"));
-        gBS->Stall (5000000);
+        DEBUG ((EFI_D_ERROR, "[o1s] Mass Storage Mode is next in BootOrder; pausing 5 minutes before launch.\n"));
+        gBS->Stall (300000000ULL);
       } else {
         DEBUG ((EFI_D_ERROR, "[o1s] First active BootOrder entry is not Mass Storage Mode; skipping pre-boot delay.\n"));
       }
@@ -286,6 +286,10 @@ PlatformBootManagerAfterConsole ()
     MmioRead32 (0x15850004)
     ));
 
+  // Keep the USB/GPIO diagnostics visible before the boot countdown and boot-option launch.
+  DEBUG ((EFI_D_ERROR, "[o1s] Holding on USB/GPIO diagnostics for 5 minutes.\n"));
+  gBS->Stall (300000000ULL);
+
   // Post Setup GOP
   PostGopSetup (&GopProtocol);
 
@@ -326,14 +330,22 @@ VOID
 EFIAPI
 PlatformBootManagerProcessBootCompletion (OUT EFI_BOOT_MANAGER_LOAD_OPTION *BootOption)
 {
-  if (!IsMassStorageBootOption (BootOption)) {
+  if (BootOption == NULL) {
     return;
   }
 
-  DEBUG ((EFI_D_ERROR, "[o1s] Mass Storage Mode returned with status: %r\n", BootOption->Status));
+  if (IsMassStorageBootOption (BootOption)) {
+    DEBUG ((EFI_D_ERROR, "[o1s] Mass Storage Mode returned with status: %r\n", BootOption->Status));
+  }
+
   if (EFI_ERROR (BootOption->Status)) {
-    DEBUG ((EFI_D_ERROR, "[o1s] Mass Storage Mode failed; holding this screen for 5 seconds before the next boot option.\n"));
-    gBS->Stall (5000000);
+    DEBUG ((
+      EFI_D_ERROR,
+      "[o1s] Boot option %s returned error %r; holding this screen for 5 minutes before the next boot option.\n",
+      (BootOption->Description != NULL) ? BootOption->Description : L"(unnamed)",
+      BootOption->Status
+      ));
+    gBS->Stall (300000000ULL);
   }
 }
 
