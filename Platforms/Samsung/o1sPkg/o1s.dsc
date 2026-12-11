@@ -80,6 +80,7 @@
   # Input Libraries
   #
   KeypadDeviceLib|o1sPkg/Library/KeypadDeviceLib/KeypadDeviceLib.inf
+  FileExplorerLib|MdeModulePkg/Library/FileExplorerLib/FileExplorerLib.inf
 
 [Components]
   #
