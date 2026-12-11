@@ -17,13 +17,22 @@
 
 ## Overview
 
-**AstolfoEFI** is a focused fork of [Project Silicium (Mu-Silicium)](https://github.com/Project-Silicium/Mu-Silicium), targeting **exclusively** the **Samsung Exynos 2100** and the **Galaxy S21 5G (SM-G991N / `o1sks`)**.
+**AstolfoEFI** is a focused fork of [Project Silicium (Mu-Silicium)](https://github.com/Project-Silicium/Mu-Silicium), built for the **Samsung Exynos 2100** platform. 
 
 It hijacks the device's boot process and loads a full UEFI environment into RAM — turning the phone into a standard ARM64 computer capable of booting **Windows on ARM**, **Linux**, or any other UEFI-compatible OS.
 
----
+## Support
 
-## Target Hardware
+AstolfoEFI is being developed for the entire Exynos 2100 family, but **only the Galaxy S21 5G (SM-G991N) is currently supported**. 
+
+| Device | Model | Codename | Status |
+| :--- | :--- | :--- | :--- |
+| Samsung Galaxy S21 5G | SM-G991N | `o1sks` | **Supported** |
+| Other Exynos 2100 devices | TBA | TBA | *Coming Soon* |
+
+> **Warning:** Flashing this on unsupported Exynos 2100 devices (such as the S21+ or S21 Ultra) before official support is added **will brick your phone.**
+
+### Supported Hardware Specs
 
 | | |
 | :--- | :--- |
@@ -31,8 +40,6 @@ It hijacks the device's boot process and loads a full UEFI environment into RAM 
 | **Device** | Samsung Galaxy S21 5G |
 | **Model** | SM-G991N (Korean variant) |
 | **Codename** | `o1sks` |
-
-> **`o1sks` only.** Flashing on other Exynos 2100 devices (S21+, S21 Ultra) without a full port **will brick your phone.**
 
 ---
 
