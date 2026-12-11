@@ -23,7 +23,7 @@ It hijacks the device's boot process and loads a full UEFI environment into RAM 
 
 ## Support
 
-AstolfoEFI is being developed for the entire Exynos 2100 family, but **only the Galaxy S21 5G (SM-G991N) is currently supported**. 
+AstolfoEFI is designed for the entire **Exynos 2100 family**. However, only the **Galaxy S21 5G (SM-G991N)** is currently supported. Support for other Exynos 2100 devices is **coming soon**.
 
 | Device | Model | Codename | Status |
 | :--- | :--- | :--- | :--- |
@@ -32,7 +32,7 @@ AstolfoEFI is being developed for the entire Exynos 2100 family, but **only the 
 
 > **Warning:** Flashing this on unsupported Exynos 2100 devices (such as the S21+ or S21 Ultra) before official support is added **will brick your phone.**
 
-### Supported Hardware Specs
+### Supported Hardware Specs (Current)
 
 | | |
 | :--- | :--- |
@@ -144,13 +144,3 @@ None of this would exist without:
 **Flash at your own risk.** Modifying firmware can **hard-brick** your device. AstolfoEFI and its contributors are **not responsible** for any damage, data loss, or voided warranties.
 
 This project is **not affiliated with, endorsed by, or sponsored by** Samsung Electronics or Microsoft. *Samsung*, *Galaxy*, and *Exynos* are trademarks of Samsung Electronics. *Windows* is a trademark of Microsoft Corporation.
-
----
-
-<div align="center">
-
-### A note on the name
-
-*"Astolfo"* fits the hacker aesthetic perfectly — just avoid official *Fate* franchise artwork or implying endorsement from Type-Moon/Aniplex. Keep banners original.
-
-</div>
