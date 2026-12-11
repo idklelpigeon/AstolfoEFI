@@ -190,21 +190,6 @@ KeypadInitializeKeyContextPrivate (KEY_CONTEXT_PRIVATE *Context)
 }
 
 STATIC
-KEY_CONTEXT_PRIVATE*
-KeypadKeyCodeToKeyContext (UINT32 KeyCode)
-{
-  if (KeyCode == 115) {
-    return &KeyContextVolumeUp;
-  } else if (KeyCode == 116) {
-    return &KeyContextVolumeDown;
-  } else if (KeyCode == 117) {
-    return &KeyContextPower;
-  }
-
-  return NULL;
-}
-
-STATIC
 VOID
 KeypadEnsureGpa0 (VOID)
 {
@@ -223,7 +208,7 @@ KeypadEnsureGpa0 (VOID)
   mGpa0Configured = TRUE;
 
   Dat = MmioRead32 (EXYNOS9840_GPA0_DAT);
-  DEBUG ((EFI_D_ERROR, "Keypad GPA0_DAT=0x%x (VolUp=%d VolDn=%d)\\n",
+  DEBUG ((EFI_D_ERROR, "Keypad GPA0_DAT=0x%x (VolUp=%d VolDn=%d)\n",
     Dat, (Dat & (1U << 3)) ? 1 : 0, (Dat & (1U << 4)) ? 1 : 0));
 }
 
