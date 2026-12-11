@@ -26,6 +26,8 @@
   ShellPkg/ShellPkg.dec
 
 [LibraryClasses]
+  BaseLib
+  IoLib
   PcdLib
   DebugLib
   AcpiTableUpdateLib
@@ -49,6 +51,7 @@
   gUefiShellFileGuid
 
 [Protocols]
+  gEfiUsbMsdProtocolGuid
   gKeypadDeviceProtocolGuid
   gEfiGraphicsOutputProtocolGuid
   gEfiSimpleTextInputExProtocolGuid

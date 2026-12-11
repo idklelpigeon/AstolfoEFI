@@ -6,6 +6,8 @@
 **/
 
 #include <Library/PcdLib.h>
+#include <Library/BaseLib.h>
+#include <Library/IoLib.h>
 #include <Library/DebugLib.h>
 #include <Library/AcpiTableUpdateLib.h>
 #include <Library/DeviceBootManagerLib.h>
@@ -22,6 +24,7 @@
 #include <Library/PrintLib.h>
 
 #include <Protocol/FirmwareVolume2.h>
+#include <Protocol/EFIUsbMsd.h>
 
 #include <Configuration/BootDevices.h>
 
@@ -41,6 +44,56 @@ STATIC EFI_GUID mPlatformBootManagerProtocolGuid = {
 // BDS Combo Message
 //
 STATIC CONST CHAR8 *ComboMessage = "[Volume Up] Boot Manager";
+
+STATIC
+BOOLEAN
+IsMassStorageBootOption (
+  IN CONST EFI_BOOT_MANAGER_LOAD_OPTION *BootOption
+  )
+{
+  return (
+    (BootOption != NULL) &&
+    (BootOption->Description != NULL) &&
+    (StrCmp (BootOption->Description, L"Mass Storage Mode") == 0)
+    );
+}
+
+STATIC
+VOID
+StallBeforeMassStorageBootOption (
+  VOID
+  )
+{
+  EFI_BOOT_MANAGER_LOAD_OPTION *BootOptions;
+  UINTN                        BootOptionCount;
+  UINTN                        Index;
+
+  BootOptionCount = 0;
+  BootOptions = EfiBootManagerGetLoadOptions (&BootOptionCount, LoadOptionTypeBoot);
+  if (BootOptions != NULL) {
+    // Match BDS ordering: the first active option in the Boot category is attempted first.
+    for (Index = 0; Index < BootOptionCount; Index++) {
+      if ((BootOptions[Index].Attributes & LOAD_OPTION_ACTIVE) == 0) {
+        continue;
+      }
+
+      if ((BootOptions[Index].Attributes & LOAD_OPTION_CATEGORY) != LOAD_OPTION_CATEGORY_BOOT) {
+        continue;
+      }
+
+      if (IsMassStorageBootOption (&BootOptions[Index])) {
+        DEBUG ((EFI_D_ERROR, "[o1s] Mass Storage Mode is next in BootOrder; pausing 5 seconds before launch.\n"));
+        gBS->Stall (5000000);
+      } else {
+        DEBUG ((EFI_D_ERROR, "[o1s] First active BootOrder entry is not Mass Storage Mode; skipping pre-boot delay.\n"));
+      }
+
+      break;
+    }
+  }
+
+  EfiBootManagerFreeLoadOptions (BootOptions, BootOptionCount);
+}
 
 STATIC
 VOID
@@ -213,8 +266,25 @@ VOID
 EFIAPI
 PlatformBootManagerAfterConsole ()
 {
-  EFI_STATUS                    Status      = EFI_SUCCESS;
-  EFI_GRAPHICS_OUTPUT_PROTOCOL *GopProtocol = NULL;
+  EFI_STATUS                    Status          = EFI_SUCCESS;
+  EFI_GRAPHICS_OUTPUT_PROTOCOL *GopProtocol     = NULL;
+  VOID                         *UsbMsdInterface = NULL;
+
+  // Connect all controllers before probing USB function/MSD drivers or attempting boot options.
+  EfiBootManagerConnectAll ();
+
+  Status = gBS->LocateProtocol (&gEfiUsbMsdProtocolGuid, NULL, &UsbMsdInterface);
+  DEBUG ((
+    EFI_D_ERROR,
+    "[o1s] USB MSD protocol: %a (LocateProtocol status: %r)\n",
+    EFI_ERROR (Status) ? "NOT FOUND" : "FOUND",
+    Status
+    ));
+  DEBUG ((
+    EFI_D_ERROR,
+    "[o1s] Live GPA0_DAT MMIO [0x15850004]: 0x%08x\n",
+    MmioRead32 (0x15850004)
+    ));
 
   // Post Setup GOP
   PostGopSetup (&GopProtocol);
@@ -256,7 +326,15 @@ VOID
 EFIAPI
 PlatformBootManagerProcessBootCompletion (OUT EFI_BOOT_MANAGER_LOAD_OPTION *BootOption)
 {
-  return;
+  if (!IsMassStorageBootOption (BootOption)) {
+    return;
+  }
+
+  DEBUG ((EFI_D_ERROR, "[o1s] Mass Storage Mode returned with status: %r\n", BootOption->Status));
+  if (EFI_ERROR (BootOption->Status)) {
+    DEBUG ((EFI_D_ERROR, "[o1s] Mass Storage Mode failed; holding this screen for 5 seconds before the next boot option.\n"));
+    gBS->Stall (5000000);
+  }
 }
 
 VOID
@@ -273,6 +351,10 @@ PlatformBootManagerPriorityBoot (IN OUT UINT16 **BootNext)
   // Get Boot Manager Flag
   BootManagerFlag = EnterBootManager ();
   if (BootManagerFlag == FALSE) {
+    if ((BootNext == NULL) || (*BootNext == NULL)) {
+      StallBeforeMassStorageBootOption ();
+    }
+
     return;
   }
 
