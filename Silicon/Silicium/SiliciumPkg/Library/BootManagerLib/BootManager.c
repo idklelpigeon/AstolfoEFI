@@ -40,6 +40,10 @@ STATIC EFI_GUID mPlatformBootManagerProtocolGuid = {
   0xaa17add4, 0x756c, 0x460d, { 0x94, 0xb8, 0x43, 0x88, 0xd7, 0xfb, 0x3e, 0x24 }
 };
 
+STATIC EFI_GUID mMassStorageFileGuid = {
+  0xFB14ECD8, 0x9432, 0x48B8, { 0xA6, 0x92, 0xAE, 0x4B, 0xC1, 0x9D, 0x56, 0x8B }
+};
+
 //
 // BDS Combo Message
 //
@@ -60,39 +64,113 @@ IsMassStorageBootOption (
 
 STATIC
 VOID
-StallBeforeMassStorageBootOption (
+RegisterFvMassStorageBootOption (
   VOID
   )
 {
-  EFI_BOOT_MANAGER_LOAD_OPTION *BootOptions;
-  UINTN                        BootOptionCount;
-  UINTN                        Index;
+  EFI_STATUS                        Status;
+  EFI_BOOT_MANAGER_LOAD_OPTION      NewOption;
+  EFI_BOOT_MANAGER_LOAD_OPTION      *BootOptions;
+  UINTN                             BootOptionCount;
+  EFI_HANDLE                        *HandleBuffer;
+  UINTN                             HandleCount;
+  UINTN                             Index;
+  UINTN                             ExistingOptionNumber;
+  EFI_FIRMWARE_VOLUME2_PROTOCOL     *Fv;
+  EFI_FV_FILETYPE                   FileType;
+  EFI_FV_FILE_ATTRIBUTES            Attributes;
+  UINT32                            AuthenticationStatus;
+  UINTN                             FileSize;
+  MEDIA_FW_VOL_FILEPATH_DEVICE_PATH FileNode;
+  EFI_DEVICE_PATH_PROTOCOL          *DevicePath;
 
-  BootOptionCount = 0;
-  BootOptions = EfiBootManagerGetLoadOptions (&BootOptionCount, LoadOptionTypeBoot);
-  if (BootOptions != NULL) {
-    // Match BDS ordering: the first active option in the Boot category is attempted first.
-    for (Index = 0; Index < BootOptionCount; Index++) {
-      if ((BootOptions[Index].Attributes & LOAD_OPTION_ACTIVE) == 0) {
-        continue;
-      }
-
-      if ((BootOptions[Index].Attributes & LOAD_OPTION_CATEGORY) != LOAD_OPTION_CATEGORY_BOOT) {
-        continue;
-      }
-
-      if (IsMassStorageBootOption (&BootOptions[Index])) {
-        DEBUG ((EFI_D_ERROR, "[o1s] Mass Storage Mode is next in BootOrder; pausing 5 minutes before launch.\n"));
-        gBS->Stall (300000000ULL);
-      } else {
-        DEBUG ((EFI_D_ERROR, "[o1s] First active BootOrder entry is not Mass Storage Mode; skipping pre-boot delay.\n"));
-      }
-
-      break;
-    }
+  Status = gBS->LocateHandleBuffer (
+                  ByProtocol,
+                  &gEfiFirmwareVolume2ProtocolGuid,
+                  NULL,
+                  &HandleCount,
+                  &HandleBuffer
+                  );
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR, "[o1s] Failed to locate firmware volumes for Mass Storage Mode: %r\n", Status));
+    return;
   }
 
-  EfiBootManagerFreeLoadOptions (BootOptions, BootOptionCount);
+  for (Index = 0; Index < HandleCount; Index++) {
+    Status = gBS->HandleProtocol (
+                    HandleBuffer[Index],
+                    &gEfiFirmwareVolume2ProtocolGuid,
+                    (VOID **)&Fv
+                    );
+    if (EFI_ERROR (Status)) {
+      continue;
+    }
+
+    FileSize = 0;
+    Status = Fv->ReadFile (
+                   Fv,
+                   &mMassStorageFileGuid,
+                   NULL,
+                   &FileSize,
+                   &FileType,
+                   &Attributes,
+                   &AuthenticationStatus
+                   );
+    if (EFI_ERROR (Status)) {
+      continue;
+    }
+
+    EfiInitializeFwVolDevicepathNode (&FileNode, &mMassStorageFileGuid);
+    DevicePath = AppendDevicePathNode (
+                   DevicePathFromHandle (HandleBuffer[Index]),
+                   (EFI_DEVICE_PATH_PROTOCOL *)&FileNode
+                   );
+    if (DevicePath == NULL) {
+      break;
+    }
+
+    Status = EfiBootManagerInitializeLoadOption (
+               &NewOption,
+               LoadOptionNumberUnassigned,
+               LoadOptionTypeBoot,
+               LOAD_OPTION_ACTIVE,
+               L"Mass Storage Mode",
+               DevicePath,
+               NULL,
+               0
+               );
+    FreePool (DevicePath);
+    if (EFI_ERROR (Status)) {
+      DEBUG ((EFI_D_ERROR, "[o1s] Failed to initialize Mass Storage boot option: %r\n", Status));
+      break;
+    }
+
+    // Remove any existing Mass Storage entries so this copy becomes BootOrder[0].
+    BootOptions = EfiBootManagerGetLoadOptions (&BootOptionCount, LoadOptionTypeBoot);
+    for (UINTN OptionIndex = 0; OptionIndex < BootOptionCount; OptionIndex++) {
+      if ((BootOptions[OptionIndex].Description != NULL) &&
+          (StrCmp (BootOptions[OptionIndex].Description, L"Mass Storage Mode") == 0)) {
+        ExistingOptionNumber = BootOptions[OptionIndex].OptionNumber;
+        Status = EfiBootManagerDeleteLoadOptionVariable (ExistingOptionNumber, LoadOptionTypeBoot);
+        if (EFI_ERROR (Status)) {
+          DEBUG ((EFI_D_ERROR, "[o1s] Failed to remove existing Mass Storage boot option: %r\n", Status));
+        }
+      }
+    }
+    EfiBootManagerFreeLoadOptions (BootOptions, BootOptionCount);
+
+    Status = EfiBootManagerAddLoadOptionVariable (&NewOption, 0);
+    if (EFI_ERROR (Status)) {
+      DEBUG ((EFI_D_ERROR, "[o1s] Failed to put Mass Storage Mode first in BootOrder: %r\n", Status));
+    } else {
+      DEBUG ((EFI_D_INFO, "[o1s] Mass Storage Mode registered at BootOrder index 0 (ahead of UEFI Shell).\n"));
+    }
+
+    EfiBootManagerFreeLoadOption (&NewOption);
+    break;
+  }
+
+  FreePool (HandleBuffer);
 }
 
 STATIC
@@ -282,13 +360,9 @@ PlatformBootManagerAfterConsole ()
     ));
   DEBUG ((
     EFI_D_ERROR,
-    "[o1s] Live GPA0_DAT MMIO [0x15850004]: 0x%08x\n",
-    MmioRead32 (0x15850004)
+    "[o1s] Live GPA0_DAT MMIO [0x15850084]: 0x%08x\n",
+    MmioRead32 (0x15850084)
     ));
-
-  // Keep the USB/GPIO diagnostics visible before the boot countdown and boot-option launch.
-  DEBUG ((EFI_D_ERROR, "[o1s] Holding on USB/GPIO diagnostics for 5 minutes.\n"));
-  gBS->Stall (300000000ULL);
 
   // Post Setup GOP
   PostGopSetup (&GopProtocol);
@@ -299,7 +373,8 @@ PlatformBootManagerAfterConsole ()
     DEBUG ((EFI_D_ERROR, "%a: Failed to Display Boot Logo! Status = %r\n", __FUNCTION__, Status));
   }
 
-  // Register UEFI Shell Boot Option
+  // Register Mass Storage first, then register UEFI Shell behind it.
+  RegisterFvMassStorageBootOption ();
   RegisterFvShellBootOption ();
 
   // Register Key Callback
@@ -341,11 +416,11 @@ PlatformBootManagerProcessBootCompletion (OUT EFI_BOOT_MANAGER_LOAD_OPTION *Boot
   if (EFI_ERROR (BootOption->Status)) {
     DEBUG ((
       EFI_D_ERROR,
-      "[o1s] Boot option %s returned error %r; holding this screen for 5 minutes before the next boot option.\n",
+      "[o1s] Boot option %s returned error %r; holding this screen for 2 seconds before the next boot option.\n",
       (BootOption->Description != NULL) ? BootOption->Description : L"(unnamed)",
       BootOption->Status
       ));
-    gBS->Stall (300000000ULL);
+    gBS->Stall (2000000ULL);
   }
 }
 
@@ -363,10 +438,6 @@ PlatformBootManagerPriorityBoot (IN OUT UINT16 **BootNext)
   // Get Boot Manager Flag
   BootManagerFlag = EnterBootManager ();
   if (BootManagerFlag == FALSE) {
-    if ((BootNext == NULL) || (*BootNext == NULL)) {
-      StallBeforeMassStorageBootOption ();
-    }
-
     return;
   }
 
@@ -425,8 +496,8 @@ PlatformBootManagerUnableToBoot ()
     Print (L"No Operating System Found! Please make sure that an OS is Installed.\n");
   }
 
-  // Wait 10s
-  gBS->Stall (10000000);
+  // Briefly show the failure screen.
+  gBS->Stall (2000000ULL);
 
   // Do Cpu Dead Loop
   CpuDeadLoop ();

@@ -6,8 +6,8 @@
 #include <Library/TimerLib.h>
 #include <Library/DebugLib.h>
 #include <Library/IoLib.h>
-#define EXYNOS9840_GPA0_CON  0x15850000ULL
-#define EXYNOS9840_GPA0_DAT  0x15850004ULL
+#define EXYNOS9840_GPA0_CON  0x15850080ULL
+#define EXYNOS9840_GPA0_DAT  0x15850084ULL
 #define GPA0_KEY_PIN_MASK    ((0xFU << 12) | (0xFU << 16))
 
 STATIC BOOLEAN mGpa0Configured = FALSE;
@@ -252,15 +252,22 @@ KeypadDeviceGetKeys (
   KEYPAD_RETURN_API      *KeypadReturnApi,
   UINT64                  Delta)
 {
-  UINT32 Dat;
+  UINT32  Dat;
+  BOOLEAN DatValid;
 
   KeypadEnsureGpa0 ();
-  Dat = MmioRead32 (EXYNOS9840_GPA0_DAT);
+  Dat      = MmioRead32 (EXYNOS9840_GPA0_DAT);
+  DatValid = (Dat != 0x00000000) && (Dat != 0xFFFFFFFF);
 
   for (UINTN Index = 0; Index < (sizeof(KeyList) / sizeof(KeyList[0])); Index++) {
     KEY_CONTEXT_PRIVATE *Context = KeyList[Index];
     UINTN Pin = (Index == 0) ? 3 : 4;
-    BOOLEAN IsPressed = ((Dat & (1U << Pin)) == 0);
+    BOOLEAN IsPressed = FALSE;
+
+    // Invalid/unmapped reads must never appear as active-low key presses.
+    if (DatValid) {
+      IsPressed = ((Dat & (1U << Pin)) == 0);
+    }
 
     LibKeyUpdateKeyStatus (&Context->EfiKeyContext, KeypadReturnApi, IsPressed, Delta);
   }
