@@ -1,34 +1,114 @@
-[LibraryClasses.common]
-  GpioBankLib|S5E9840Pkg/Library/GpioBankLib/GpioBankLib.inf
-  PlatformUfsLib|S5E9840Pkg/Library/PlatformUfsLib/PlatformUfsLib.inf
-  PlatformPrePiLib|S5E9840Pkg/Library/PlatformPrePiLib/PlatformPrePiLib.inf
-  SocInfoLib|S5E9840Pkg/Library/SocInfoLib/SocInfoLib.inf
+##
+#  Copyright (c) 2011 - 2022, ARM Limited. All rights reserved.
+#  Copyright (c) 2014, Linaro Limited. All rights reserved.
+#  Copyright (c) 2015 - 2020, Intel Corporation. All rights reserved.
+#  Copyright (c) 2018, Bingxing Wang. All rights reserved.
+#  Copyright (c) Microsoft Corporation.
+#
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
 
-[PcdsFixedAtBuild.common]
-  # System Memory & FD
-  gArmTokenSpaceGuid.PcdSystemMemoryBase|0x80000000
-  gArmTokenSpaceGuid.PcdSystemMemorySize|0x80000000
+[Defines]
+  #
+  # Timer
+  #
+  USE_PHYSICAL_TIMER                         = 0
 
-  # CPU Topology (1x Cortex-X1, 3x Cortex-A78, 4x Cortex-A55)
+  #
+  # KEP
+  #
+  HAS_CNTFRQ_EL0_EMPTY_ERRATA                = 1
+
+!include SamsungPkg/SamsungPkg.dsc.inc
+
+[BuildOptions]
+  *_*_AARCH64_CC_FLAGS = -march=armv8.2-a+crypto+rcpc
+
+[PcdsFixedAtBuild]
+  #
+  # ACPI
+  #
+  gEfiMdeModulePkgTokenSpaceGuid.PcdAcpiDefaultOemTableId|0x2030333839453553
+  gEfiMdeModulePkgTokenSpaceGuid.PcdAcpiDefaultOemRevision|0x9840
+
+  #
+  # CPU (1x Cortex-X1 + 3x Cortex-A78 + 4x Cortex-A55)
+  #
   gArmPlatformTokenSpaceGuid.PcdCoreCount|8
   gArmPlatformTokenSpaceGuid.PcdClusterCount|3
 
-  # GICv3
-  gArmTokenSpaceGuid.PcdGicDistributorBase|0x10200000
-  gArmTokenSpaceGuid.PcdGicRedistributorsBase|0x10240000
+  #
+  # GICv3 (Exynos 2100 / S5E9840)
+  #
+  gArmTokenSpaceGuid.PcdGicDistributorBase|0x10400000
+  gArmTokenSpaceGuid.PcdGicRedistributorsBase|0x10440000
 
-  # ARM Generic Timer (26 MHz)
-  gArmTokenSpaceGuid.PcdArmArchTimerFreqInHz|26000000
+  #
+  # Timer
+  #
+  gSiliciumPkgTokenSpaceGuid.PcdTimerFreqOverwrite|26000000
 
-  # S5E9840 GPIO Controllers (28 bytes / 7 controllers):
-  # 0: 0x10430000 (PERIC0)
-  # 1: 0x10730000 (PERIC1)
-  # 2: 0x13030000 (HSI1 - UFS RST_N)
-  # 3: 0x13C30000 (HSI2)
-  # 4: 0x15580000 (CMGP)
-  # 5: 0x15850000 (ALIVE)
-  # 6: 0x15C30000 (VTS)
+  #
+  # GPIO: exactly seven UINT32 entries, indexed by GpioBankLib CtrlNum:
+  #   0 PERIC0=0x10430000, 1 PERIC1=0x10730000, 2 HSI1=0x13030000,
+  #   3 HSI2=0x13C30000, 4 CMGP=0x15580000, 5 ALIVE=0x15850000,
+  #   6 VTS=0x15C30000. BANK_ID_F numbers 0..2 use CtrlNum=2 and offsets
+  #   0x00/0x20/0x40 within HSI1.
+  #
   gSamsungPkgTokenSpaceGuid.PcdGpioCtrlAddr|{ 0x00, 0x00, 0x43, 0x10, 0x00, 0x00, 0x73, 0x10, 0x00, 0x00, 0x03, 0x13, 0x00, 0x00, 0xC3, 0x13, 0x00, 0x00, 0x58, 0x15, 0x00, 0x00, 0x85, 0x15, 0x00, 0x00, 0xC3, 0x15 }
 
-  # UFS HCI Base
-  gSamsungPkgTokenSpaceGuid.PcdUfsBaseAddr|0x13100000
+  #
+  # SPEEDY
+  #
+  gSamsungPkgTokenSpaceGuid.PcdSpeedyBusAddr|{ 0x00, 0x00, 0x94, 0x15, 0x00, 0x00, 0x95, 0x15 }
+
+  #
+  # RAM Manager
+  #
+  gSamsungPkgTokenSpaceGuid.PcdHasSecurePgtbl|TRUE
+  gSamsungPkgTokenSpaceGuid.PcdHasHarx|TRUE
+
+  #
+  # SMBIOS
+  #
+  gSiliciumPkgTokenSpaceGuid.PcdSmbiosProcessorModel|"Exynos (TM) 2100 @ 2.91 GHz"
+  gSiliciumPkgTokenSpaceGuid.PcdSmbiosProcessorPartNumber|"S5E9840"
+
+[LibraryClasses]
+  #
+  # SEC Libraries
+  #
+  PlatformSecLib|S5E9830Pkg/Library/PlatformSecLib/PlatformSecLib.inf
+
+  #
+  # UEFI Libraries
+  #
+  HwResetSystemLib|S5E9830Pkg/Library/ResetSystemLib/ResetSystemLib.inf
+  ResetSystemLib|S5E9830Pkg/Library/ResetSystemLib/ResetSystemLib.inf
+
+  #
+  # IO Libraries
+  #
+  GpioBankLib|S5E9840Pkg/Library/GpioBankLib/GpioBankLib.inf
+  HsI2cLib|S5E9830Pkg/Library/HsI2cLib/HsI2cLib.inf
+
+  #
+  # Power Management Libraries
+  #
+  PmicLib|S5E9830Pkg/Library/PmicLib/PmicLib.inf
+
+  #
+  # Storage Libraries
+  #
+  PlatformUfsLib|S5E9840Pkg/Library/PlatformUfsLib/PlatformUfsLib.inf
+  PlatformMshcLib|S5E9830Pkg/Library/PlatformMshcLib/PlatformMshcLib.inf
+
+  #
+  # USB Libraries
+  #
+  PlatformUsbfnLib|S5E9840Pkg/Library/PlatformUsbfnLib/PlatformUsbfnLib.inf
+
+  #
+  # Samsung Libraries
+  #
+  UsiLib|S5E9830Pkg/Library/UsiLib/UsiLib.inf
