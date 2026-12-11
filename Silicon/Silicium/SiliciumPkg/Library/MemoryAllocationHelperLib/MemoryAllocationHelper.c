@@ -43,7 +43,6 @@ MapMemoryRegion (
   EFI_STATUS                       Status;
   EFI_GCD_MEMORY_TYPE              MemoryType;
   EFI_PHYSICAL_ADDRESS             BaseAddress;
-  UINT64                           MappingLength;
   ARM_MEMORY_REGION_ATTRIBUTES    ArmAttribute;
 
   if (Length == 0) {
@@ -51,7 +50,6 @@ MapMemoryRegion (
   }
 
   BaseAddress   = Address;
-  MappingLength = Length;
 
   // Set Memory Region Details
   switch (Type) {
@@ -113,8 +111,6 @@ MapMemoryRegion (
       } else {
         // Apply attributes to the complete existing descriptor, not only
         // the first page requested by the caller.
-        BaseAddress   = GcdDescriptor.BaseAddress;
-        MappingLength = GcdDescriptor.Length;
       }
     }
   }
@@ -124,25 +120,25 @@ MapMemoryRegion (
   // already existed from PEI. For MMIO this must be EFI_MEMORY_UC.
   //
   if (Type == EfiMemoryMappedIO) {
-    Status = gDS->SetMemorySpaceAttributes (BaseAddress, MappingLength, EFI_MEMORY_UC);
+    Status = gDS->SetMemorySpaceAttributes (BaseAddress, Length, EFI_MEMORY_UC);
   } else {
-    Status = gDS->SetMemorySpaceAttributes (BaseAddress, MappingLength, EFI_MEMORY_WB);
+    Status = gDS->SetMemorySpaceAttributes (BaseAddress, Length, EFI_MEMORY_WB);
   }
 
   if (EFI_ERROR (Status)) {
     DEBUG ((EFI_D_ERROR, "SetMemorySpaceAttributes(0x%llx, 0x%llx) failed: %r\n",
-      BaseAddress, MappingLength, Status));
+      BaseAddress, Length, Status));
     return Status;
   }
 
   DEBUG ((EFI_D_INFO, "GCD memory attributes applied: base=0x%llx length=0x%llx type=%u\n",
-    BaseAddress, MappingLength, MemoryType));
+    BaseAddress, Length, MemoryType));
 
   // Keep the ARM MMU attribute in sync with the GCD CPU attribute.
-  Status = ArmSetMemoryAttributes (BaseAddress, MappingLength, ArmAttribute, 0);
+  Status = ArmSetMemoryAttributes (BaseAddress, Length, ArmAttribute, 0);
   if (EFI_ERROR (Status)) {
     DEBUG ((EFI_D_ERROR, "ArmSetMemoryAttributes(0x%llx, 0x%llx) failed: %r\n",
-      BaseAddress, MappingLength, Status));
+      BaseAddress, Length, Status));
     return Status;
   }
 
