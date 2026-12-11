@@ -29,6 +29,7 @@ INF MdeModulePkg/Core/Dxe/DxeMain.inf
   #INF SamsungPkg/Drivers/HsI2cDxe/HsI2cDxe.inf
   #INF SamsungPkg/Drivers/PmicDxe/PmicDxe.inf
   INF SamsungPkg/Drivers/UsbfnDwc3Dxe/UsbfnDwc3Dxe.inf
+  INF SiliciumPkg/Drivers/UsbMsdDxe/UsbMsdDxe.inf
 
 !if $(USE_CUSTOM_DISPLAY_DRIVER) == 0
   INF SiliciumPkg/Drivers/SimpleFbDxe/SimpleFbDxe.inf
