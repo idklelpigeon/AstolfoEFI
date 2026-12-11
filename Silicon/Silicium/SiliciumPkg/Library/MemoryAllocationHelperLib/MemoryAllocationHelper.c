@@ -108,16 +108,14 @@ MapMemoryRegion (
         DEBUG ((EFI_D_ERROR, "GCD descriptor 0x%llx+0x%llx does not cover 0x%llx+0x%llx\n",
           GcdDescriptor.BaseAddress, GcdDescriptor.Length, Address, Length));
         return EFI_ACCESS_DENIED;
-      } else {
-        // Apply attributes to the complete existing descriptor, not only
-        // the first page requested by the caller.
       }
     }
   }
 
   //
-  // Always update the GCD/CPU mapping, including when the GCD descriptor
-  // already existed from PEI. For MMIO this must be EFI_MEMORY_UC.
+  // Always update the GCD/CPU mapping for the requested range, including
+  // when the GCD descriptor already existed from PEI. GPIO callers pass the
+  // full 64-KiB controller window. For MMIO this must be EFI_MEMORY_UC.
   //
   if (Type == EfiMemoryMappedIO) {
     Status = gDS->SetMemorySpaceAttributes (BaseAddress, Length, EFI_MEMORY_UC);

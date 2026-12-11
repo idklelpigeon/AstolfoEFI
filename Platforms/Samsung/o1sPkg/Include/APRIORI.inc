@@ -8,8 +8,6 @@ APRIORI DXE {
   INF ArmPkg/Drivers/ArmGicDxe/ArmGicDxe.inf
   INF EmbeddedPkg/MetronomeDxe/MetronomeDxe.inf
   INF ArmPkg/Drivers/TimerDxe/TimerDxe.inf
-  # Run the board keypad constructor/dump before UfsDxe is dispatched.
-  INF SiliciumPkg/Drivers/KeypadDeviceDxe/KeypadDeviceDxe.inf
   #INF SamsungPkg/Drivers/ChipInfoDxe/ChipInfoDxe.inf
   #INF SamsungPkg/Drivers/GpioDxe/GpioDxe.inf
   #INF SamsungPkg/Drivers/UsiDxe/UsiDxe.inf
@@ -33,6 +31,8 @@ APRIORI DXE {
 
   #INF SamsungPkg/Drivers/RngDxe/RngDxe.inf
   INF EmbeddedPkg/SimpleTextInOutSerial/SimpleTextInOutSerial.inf
+  # Capture ALIVE GPIO state after serial debug output is available, before UfsDxe.
+  INF SiliciumPkg/Drivers/KeypadDeviceDxe/KeypadDeviceDxe.inf
   INF MdeModulePkg/Universal/Console/ConPlatformDxe/ConPlatformDxe.inf
   INF MdeModulePkg/Universal/Console/ConSplitterDxe/ConSplitterDxe.inf
   INF MdeModulePkg/Universal/Console/GraphicsConsoleDxe/GraphicsConsoleDxe.inf
