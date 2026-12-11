@@ -16,5 +16,6 @@
   SiliciumPkg/SiliciumPkg.dec
 
 [LibraryClasses]
+  DebugLib
   DxeServicesTableLib
   ArmMmuLib

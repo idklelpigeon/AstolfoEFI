@@ -31,6 +31,7 @@
 **/
 
 #include <Library/DxeServicesTableLib.h>
+#include <Library/DebugLib.h>
 #include <Library/MemoryAllocationHelperLib.h>
 #include <Library/ArmMmuLib.h>
 
@@ -79,14 +80,14 @@ MapMemoryRegion (
     Status = gDS->GetMemorySpaceDescriptor (Address, &GcdDescriptor);
     if (EFI_ERROR (Status)) {
       if (Status != EFI_NOT_FOUND) {
-        DEBUG ((EFI_D_ERROR, "GetMemorySpaceDescriptor(0x%llx) failed: %r\n",
+        DEBUG ((DEBUG_ERROR, "GetMemorySpaceDescriptor(0x%llx) failed: %r\n",
           Address, Status));
         return Status;
       }
 
       Status = gDS->AddMemorySpace (MemoryType, Address, Length, 0xF);
       if (EFI_ERROR (Status)) {
-        DEBUG ((EFI_D_ERROR, "AddMemorySpace(0x%llx, 0x%llx) failed: %r\n",
+        DEBUG ((DEBUG_ERROR, "AddMemorySpace(0x%llx, 0x%llx) failed: %r\n",
           Address, Length, Status));
         return Status;
       }
@@ -94,18 +95,18 @@ MapMemoryRegion (
       if (GcdDescriptor.GcdMemoryType == EfiGcdMemoryTypeNonExistent) {
         Status = gDS->AddMemorySpace (MemoryType, Address, Length, 0xF);
         if (EFI_ERROR (Status)) {
-          DEBUG ((EFI_D_ERROR, "AddMemorySpace(0x%llx, 0x%llx) failed: %r\n",
+          DEBUG ((DEBUG_ERROR, "AddMemorySpace(0x%llx, 0x%llx) failed: %r\n",
             Address, Length, Status));
           return Status;
         }
       } else if (GcdDescriptor.GcdMemoryType != MemoryType) {
-        DEBUG ((EFI_D_ERROR, "GCD type mismatch at 0x%llx: expected %u got %u\n",
+        DEBUG ((DEBUG_ERROR, "GCD type mismatch at 0x%llx: expected %u got %u\n",
           Address, MemoryType, GcdDescriptor.GcdMemoryType));
         return EFI_ACCESS_DENIED;
       } else if ((Address < GcdDescriptor.BaseAddress) ||
                  (Length > GcdDescriptor.Length) ||
                  ((Address - GcdDescriptor.BaseAddress) > (GcdDescriptor.Length - Length))) {
-        DEBUG ((EFI_D_ERROR, "GCD descriptor 0x%llx+0x%llx does not cover 0x%llx+0x%llx\n",
+        DEBUG ((DEBUG_ERROR, "GCD descriptor 0x%llx+0x%llx does not cover 0x%llx+0x%llx\n",
           GcdDescriptor.BaseAddress, GcdDescriptor.Length, Address, Length));
         return EFI_ACCESS_DENIED;
       }
@@ -124,18 +125,18 @@ MapMemoryRegion (
   }
 
   if (EFI_ERROR (Status)) {
-    DEBUG ((EFI_D_ERROR, "SetMemorySpaceAttributes(0x%llx, 0x%llx) failed: %r\n",
+    DEBUG ((DEBUG_ERROR, "SetMemorySpaceAttributes(0x%llx, 0x%llx) failed: %r\n",
       BaseAddress, Length, Status));
     return Status;
   }
 
-  DEBUG ((EFI_D_INFO, "GCD memory attributes applied: base=0x%llx length=0x%llx type=%u\n",
+  DEBUG ((DEBUG_INFO, "GCD memory attributes applied: base=0x%llx length=0x%llx type=%u\n",
     BaseAddress, Length, MemoryType));
 
   // Keep the ARM MMU attribute in sync with the GCD CPU attribute.
   Status = ArmSetMemoryAttributes (BaseAddress, Length, ArmAttribute, 0);
   if (EFI_ERROR (Status)) {
-    DEBUG ((EFI_D_ERROR, "ArmSetMemoryAttributes(0x%llx, 0x%llx) failed: %r\n",
+    DEBUG ((DEBUG_ERROR, "ArmSetMemoryAttributes(0x%llx, 0x%llx) failed: %r\n",
       BaseAddress, Length, Status));
     return Status;
   }
