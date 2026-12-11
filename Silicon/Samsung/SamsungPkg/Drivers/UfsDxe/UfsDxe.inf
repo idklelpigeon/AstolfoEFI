@@ -40,9 +40,10 @@
   gEfiUfsLU7Guid
 
 [Protocols]
-  gEfiDiskInfoProtocolGuid
-  gEfiBlockIoProtocolGuid
-  gEfiChipInfoProtocolGuid
+  gEfiDiskInfoProtocolGuid                      ## PRODUCES
+  gEfiBlockIoProtocolGuid                       ## PRODUCES
+  gEfiChipInfoProtocolGuid                      ## CONSUMES
+  gEfiGpioProtocolGuid                          ## CONSUMES
 
 [Depex]
-  TRUE
+  gEfiChipInfoProtocolGuid AND gEfiGpioProtocolGuid
