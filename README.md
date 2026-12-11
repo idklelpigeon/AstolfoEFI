@@ -10,6 +10,7 @@
 [![GPL](https://img.shields.io/badge/license-GPLv2%2B-red.svg)](https://www.gnu.org/licenses/old-licenses/gpl-2.0.html)
 [![SoC](https://img.shields.io/badge/SoC-Exynos%202100-green.svg)]()
 [![Device](https://img.shields.io/badge/device-SM--G991N%20(o1sks)-orange.svg)]()
+[![Status](https://img.shields.io/badge/status-under%20development-yellow.svg)]()
 
 </div>
 
@@ -20,6 +21,8 @@
 **AstolfoEFI** is a focused fork of [Project Silicium (Mu-Silicium)](https://github.com/Project-Silicium/Mu-Silicium), built for the **Samsung Exynos 2100** platform. 
 
 It hijacks the device's boot process and loads a full UEFI environment into RAM — turning the phone into a standard ARM64 computer capable of booting **Windows on ARM**, **Linux**, or any other UEFI-compatible OS.
+
+> **Note:** AstolfoEFI is currently under active development. Expect bugs, missing features, and frequent updates.
 
 ## Support
 
