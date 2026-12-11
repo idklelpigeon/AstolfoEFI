@@ -108,6 +108,8 @@ READ_LOCK_STATUS   = TRUE
   # UEFI Shell
   INF ShellPkg/Application/Shell/Shell.inf
 
+  INF MdeModulePkg/Application/UiApp/UiApp.inf
+
   !include SamsungPkg/Extra.fdf.inc
 
 [FV.FVMAIN_COMPACT]

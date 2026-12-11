@@ -235,6 +235,61 @@ RegisterFvBootOption (
   return NewOption.OptionNumber;
 }
 
+
+STATIC
+VOID
+RegisterMassStorageBootOptionFirst (VOID)
+{
+  EFI_STATUS                    Status;
+  EFI_BOOT_MANAGER_LOAD_OPTION NewOption = {0};
+  EFI_BOOT_MANAGER_LOAD_OPTION MatchOption;
+  EFI_BOOT_MANAGER_LOAD_OPTION *BootOptions;
+  UINTN                         BootOptionCount = 0;
+  UINTN                         Index;
+
+  // Create an active, visible Mass Storage Mode entry.
+  Status = CreateFvBootOption (
+             FixedPcdGetPtr (PcdMassStorageFile),
+             L"Mass Storage Mode",
+             &NewOption,
+             LOAD_OPTION_ACTIVE,
+             NULL,
+             0
+             );
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR, "%a: Failed to create Mass Storage Mode boot option! Status = %r\\n", __FUNCTION__, Status));
+    return;
+  }
+
+  // Remove any previous visible or hidden copy so the test option is always first.
+  BootOptions = EfiBootManagerGetLoadOptions (&BootOptionCount, LoadOptionTypeBoot);
+  for (Index = 0; (BootOptions != NULL) && (Index < BootOptionCount); Index++) {
+    MatchOption = NewOption;
+    MatchOption.Attributes = BootOptions[Index].Attributes;
+    if (EfiBootManagerFindLoadOption (&MatchOption, &BootOptions[Index], 1) == 0) {
+      Status = EfiBootManagerDeleteLoadOptionVariable (
+                 BootOptions[Index].OptionNumber,
+                 LoadOptionTypeBoot
+                 );
+      if (EFI_ERROR (Status)) {
+        DEBUG ((EFI_D_WARN, "%a: Failed to remove previous Mass Storage Mode option! Status = %r\\n", __FUNCTION__, Status));
+      }
+    }
+  }
+
+  if (BootOptions != NULL) {
+    EfiBootManagerFreeLoadOptions (BootOptions, BootOptionCount);
+  }
+
+  // Insert at BootOrder[0], ahead of Shell.efi and all other options.
+  Status = EfiBootManagerAddLoadOptionVariable (&NewOption, 0);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR, "%a: Failed to put Mass Storage Mode first in BootOrder! Status = %r\\n", __FUNCTION__, Status));
+  }
+
+  EfiBootManagerFreeLoadOption (&NewOption);
+}
+
 VOID
 EFIAPI
 MsBootOptionsLibRegisterDefaultBootOptions ()
@@ -246,7 +301,7 @@ MsBootOptionsLibRegisterDefaultBootOptions ()
   RegisterFvBootOption (&gMsBootPolicyFileGuid,              L"Internal Storage",  (UINTN)-1, LOAD_OPTION_ACTIVE, (UINT8 *)"SSD", sizeof ("SSD"));
   RegisterFvBootOption (&gMsBootPolicyFileGuid,              L"USB Storage",       (UINTN)-1, LOAD_OPTION_ACTIVE, (UINT8 *)"USB", sizeof ("USB"));
   RegisterFvBootOption (FixedPcdGetPtr (PcdUfpLoaderFile),   L"FFU Mode",          (UINTN)-1, LOAD_OPTION_HIDDEN, NULL, 0);
-  RegisterFvBootOption (FixedPcdGetPtr (PcdMassStorageFile), L"Mass Storage Mode", (UINTN)-1, LOAD_OPTION_HIDDEN, NULL, 0);
+  RegisterMassStorageBootOptionFirst ();
 
   // Get Platform Boot Options
   GetPlatformBootOptions (&BootOption, &BootOptionCount);

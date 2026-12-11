@@ -9,6 +9,7 @@
 #include <Library/DebugLib.h>
 #include <Library/AcpiTableUpdateLib.h>
 #include <Library/DeviceBootManagerLib.h>
+#include <Library/UefiBootManagerLib.h>
 #include <Library/PlatformBootManagerLib.h>
 #include <Library/UefiRuntimeServicesTableLib.h>
 #include <Library/UefiBootServicesTableLib.h>
@@ -165,6 +166,9 @@ PlatformBootManagerBeforeConsole ()
 
   // Initialise USB controller
   EfiEventGroupSignal (&gUsbControllerInitGuid);
+
+  // Bind all available controllers (including keypad input) before the boot countdown.
+  EfiBootManagerConnectAll ();
 }
 
 VOID
