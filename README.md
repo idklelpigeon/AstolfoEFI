@@ -1,3 +1,4 @@
+<img width="2874" height="1457" alt="Untitled67_20261211123237" src="https://github.com/user-attachments/assets/0338fdc3-3820-4759-9bcb-a51d0c6ea914" />
 <div align="center">
 
 # AstolfoEFI
