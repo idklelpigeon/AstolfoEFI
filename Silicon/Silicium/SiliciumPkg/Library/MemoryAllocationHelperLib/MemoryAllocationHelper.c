@@ -40,22 +40,29 @@ MapMemoryRegion (
   IN UINT64               Length,
   IN EFI_MEMORY_TYPE      Type)
 {
-  EFI_STATUS          Status;
-  EFI_GCD_MEMORY_TYPE MemoryType;
-  UINT64              MemoryAttribute[2];
+  EFI_STATUS                       Status;
+  EFI_GCD_MEMORY_TYPE              MemoryType;
+  EFI_PHYSICAL_ADDRESS             BaseAddress;
+  UINT64                           MappingLength;
+  ARM_MEMORY_REGION_ATTRIBUTES    ArmAttribute;
+
+  if (Length == 0) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  BaseAddress   = Address;
+  MappingLength = Length;
 
   // Set Memory Region Details
   switch (Type) {
     case EfiConventionalMemory:
-      MemoryType         = EfiGcdMemoryTypeSystemMemory;
-      MemoryAttribute[0] = ARM_MEMORY_REGION_ATTRIBUTE_WRITE_BACK;
-      MemoryAttribute[1] = EFI_MEMORY_WB;
+      MemoryType   = EfiGcdMemoryTypeSystemMemory;
+      ArmAttribute = ARM_MEMORY_REGION_ATTRIBUTE_WRITE_BACK;
       break;
 
     case EfiMemoryMappedIO:
-      MemoryType         = EfiGcdMemoryTypeMemoryMappedIo;
-      MemoryAttribute[0] = ARM_MEMORY_REGION_ATTRIBUTE_DEVICE;
-      MemoryAttribute[1] = EFI_MEMORY_UC;
+      MemoryType   = EfiGcdMemoryTypeMemoryMappedIo;
+      ArmAttribute = ARM_MEMORY_REGION_ATTRIBUTE_DEVICE;
       break;
 
     default:
@@ -63,9 +70,10 @@ MapMemoryRegion (
   }
 
   //
-  // PEI may already have described this MMIO range through an AddDev
-  // resource HOB. Reuse an existing GCD MMIO descriptor instead of
-  // unconditionally calling AddMemorySpace() a second time.
+  // PEI may already have described this region through a resource HOB.
+  // Reuse its GCD descriptor, but still set the CPU memory-space
+  // attributes below. SetMemorySpaceAttributes() is what asks the
+  // registered CPU architectural protocol to apply the mapping/attributes.
   //
   {
     EFI_GCD_MEMORY_SPACE_DESCRIPTOR GcdDescriptor;
@@ -73,39 +81,68 @@ MapMemoryRegion (
     Status = gDS->GetMemorySpaceDescriptor (Address, &GcdDescriptor);
     if (EFI_ERROR (Status)) {
       if (Status != EFI_NOT_FOUND) {
+        DEBUG ((EFI_D_ERROR, "GetMemorySpaceDescriptor(0x%llx) failed: %r\n",
+          Address, Status));
         return Status;
       }
 
       Status = gDS->AddMemorySpace (MemoryType, Address, Length, 0xF);
       if (EFI_ERROR (Status)) {
+        DEBUG ((EFI_D_ERROR, "AddMemorySpace(0x%llx, 0x%llx) failed: %r\n",
+          Address, Length, Status));
         return Status;
       }
     } else {
       if (GcdDescriptor.GcdMemoryType == EfiGcdMemoryTypeNonExistent) {
         Status = gDS->AddMemorySpace (MemoryType, Address, Length, 0xF);
         if (EFI_ERROR (Status)) {
+          DEBUG ((EFI_D_ERROR, "AddMemorySpace(0x%llx, 0x%llx) failed: %r\n",
+            Address, Length, Status));
           return Status;
         }
       } else if (GcdDescriptor.GcdMemoryType != MemoryType) {
+        DEBUG ((EFI_D_ERROR, "GCD type mismatch at 0x%llx: expected %u got %u\n",
+          Address, MemoryType, GcdDescriptor.GcdMemoryType));
         return EFI_ACCESS_DENIED;
       } else if ((Address < GcdDescriptor.BaseAddress) ||
                  (Length > GcdDescriptor.Length) ||
                  ((Address - GcdDescriptor.BaseAddress) > (GcdDescriptor.Length - Length))) {
-        // The existing descriptor does not cover the entire requested range.
+        DEBUG ((EFI_D_ERROR, "GCD descriptor 0x%llx+0x%llx does not cover 0x%llx+0x%llx\n",
+          GcdDescriptor.BaseAddress, GcdDescriptor.Length, Address, Length));
         return EFI_ACCESS_DENIED;
+      } else {
+        // Apply attributes to the complete existing descriptor, not only
+        // the first page requested by the caller.
+        BaseAddress   = GcdDescriptor.BaseAddress;
+        MappingLength = GcdDescriptor.Length;
       }
     }
   }
 
-  // Set Memory Attributes
-  Status = ArmSetMemoryAttributes (Address, Length, MemoryAttribute[0], 0);
+  //
+  // Always update the GCD/CPU mapping, including when the GCD descriptor
+  // already existed from PEI. For MMIO this must be EFI_MEMORY_UC.
+  //
+  if (Type == EfiMemoryMappedIO) {
+    Status = gDS->SetMemorySpaceAttributes (BaseAddress, MappingLength, EFI_MEMORY_UC);
+  } else {
+    Status = gDS->SetMemorySpaceAttributes (BaseAddress, MappingLength, EFI_MEMORY_WB);
+  }
+
   if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR, "SetMemorySpaceAttributes(0x%llx, 0x%llx) failed: %r\n",
+      BaseAddress, MappingLength, Status));
     return Status;
   }
 
-  // Set Memory Space Attributes
-  Status = gDS->SetMemorySpaceAttributes (Address, Length, MemoryAttribute[1]);
+  DEBUG ((EFI_D_INFO, "GCD memory attributes applied: base=0x%llx length=0x%llx type=%u\n",
+    BaseAddress, MappingLength, MemoryType));
+
+  // Keep the ARM MMU attribute in sync with the GCD CPU attribute.
+  Status = ArmSetMemoryAttributes (BaseAddress, MappingLength, ArmAttribute, 0);
   if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR, "ArmSetMemoryAttributes(0x%llx, 0x%llx) failed: %r\n",
+      BaseAddress, MappingLength, Status));
     return Status;
   }
 

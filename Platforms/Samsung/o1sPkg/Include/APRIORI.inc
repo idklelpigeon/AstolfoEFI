@@ -8,6 +8,8 @@ APRIORI DXE {
   INF ArmPkg/Drivers/ArmGicDxe/ArmGicDxe.inf
   INF EmbeddedPkg/MetronomeDxe/MetronomeDxe.inf
   INF ArmPkg/Drivers/TimerDxe/TimerDxe.inf
+  # Run the board keypad constructor/dump before UfsDxe is dispatched.
+  INF SiliciumPkg/Drivers/KeypadDeviceDxe/KeypadDeviceDxe.inf
   #INF SamsungPkg/Drivers/ChipInfoDxe/ChipInfoDxe.inf
   #INF SamsungPkg/Drivers/GpioDxe/GpioDxe.inf
   #INF SamsungPkg/Drivers/UsiDxe/UsiDxe.inf
@@ -27,7 +29,6 @@ APRIORI DXE {
 !if $(USE_CUSTOM_DISPLAY_DRIVER) == 0
   INF SiliciumPkg/Drivers/SimpleFbDxe/SimpleFbDxe.inf
 !endif
-  #INF SiliciumPkg/Drivers/KeypadDeviceDxe/KeypadDeviceDxe.inf
   #INF SiliciumPkg/Drivers/KeypadDxe/KeypadDxe.inf
 
   #INF SamsungPkg/Drivers/RngDxe/RngDxe.inf

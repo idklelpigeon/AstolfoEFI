@@ -230,7 +230,6 @@ KeypadEnsureGpa0 (VOID)
     (UINT32)EXYNOS9840_GPA0_DAT, Dat,
     (Dat & (1U << 3)) ? 1 : 0, (Dat & (1U << 4)) ? 1 : 0));
 
-  KeypadDumpAliveRegisters ();
 }
 
 RETURN_STATUS
@@ -243,6 +242,11 @@ KeypadDeviceConstructor ()
   for (Index = 0; Index < (sizeof(KeyList) / sizeof(KeyList[0])); Index++) {
     KeypadInitializeKeyContextPrivate(KeyList[Index]);
   }
+
+  // Capture the untouched ALIVE pinctrl state before changing GPA0 and
+  // before UfsDxe is dispatched. KeypadDeviceDxe is in the DXE APRIORI list.
+  DEBUG ((EFI_D_ERROR, "Keypad: early pinctrl_alive register dump (0x15850000-0x15850100)\n"));
+  KeypadDumpAliveRegisters ();
 
   // Configure the Exynos GPA0 volume-key pins directly.
   KeypadEnsureGpa0 ();

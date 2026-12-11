@@ -20,7 +20,7 @@
 // GPIO Details
 //
 #define GPIO_CTRL_COUNT               FixedPcdGetSize (PcdGpioCtrlAddr) / sizeof (UINT32)
-#define GPIO_MMIO_LENGTH              0x1000
+#define GPIO_MMIO_LENGTH              0x10000
 
 //
 // GPIO Pin
