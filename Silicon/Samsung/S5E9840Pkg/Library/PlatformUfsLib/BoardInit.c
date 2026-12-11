@@ -15,10 +15,6 @@
 #define UFSHCI_VS_UFSHCI_V2P1_CTRL     0x118CU
 #define IA_TICK_SEL                    (1U << 16)
 
-#define MUX_CLKCMU_UFS_EMBD_CON        0x1A331098UL
-#define DIV_CLKCMU_UFS_EMBD_MUX        0x1A331890UL
-#define UFS_CLKCMU_TIMEOUT             100
-
 #define EXYNOS9840_UFS_BASE            0x13100000
 #define EXYNOS9840_UFS_VS_BASE         (EXYNOS9840_UFS_BASE + 0x1100)
 #define EXYNOS9840_PHY_PMA_BASE        (EXYNOS9840_UFS_BASE + 0x4000)
@@ -52,12 +48,7 @@ STATIC
 VOID
 UfsSetUniProClk (struct UfsHost *Ufs)
 {
-  int timeout = 0;
-  MmioWrite32(DIV_CLKCMU_UFS_EMBD_MUX, 3);
-  do { timeout++; } while ((MmioRead32(DIV_CLKCMU_UFS_EMBD_MUX) & 0x10000) && timeout < UFS_CLKCMU_TIMEOUT);
-  timeout = 0;
-  MmioWrite32(MUX_CLKCMU_UFS_EMBD_CON, 1);
-  do { timeout++; } while ((MmioRead32(MUX_CLKCMU_UFS_EMBD_CON) & 0x10000) && timeout < UFS_CLKCMU_TIMEOUT);
+  /* S-Boot already initialized CLKCMU_UFS_EMBD before handing off to UEFI */
   UfsVsSet1usToCnt (Ufs);
 }
 
