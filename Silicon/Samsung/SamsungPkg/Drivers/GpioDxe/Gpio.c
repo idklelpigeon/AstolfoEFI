@@ -49,6 +49,15 @@ GetBankDetails (
       *CtrlNum = Bank[i].CtrlNum;
       *Offset  = Bank[i].Offset;
 
+      // Never allow a bad platform table to index past mCtrl[].
+      if (*CtrlNum >= GPIO_CTRL_COUNT) {
+        DEBUG ((EFI_D_ERROR, "GPIO bank id=%u number=%u has invalid controller %u (count=%u)\n",
+          Id, Number, *CtrlNum, GPIO_CTRL_COUNT));
+        return EFI_COMPROMISED_DATA;
+      }
+
+      DEBUG ((EFI_D_VERBOSE, "GPIO bank id=%u number=%u -> controller %u offset 0x%04x\n",
+        Id, Number, *CtrlNum, *Offset));
       return EFI_SUCCESS;
     }
   }
@@ -251,23 +260,42 @@ InitGpio (
 {
   EFI_STATUS Status;
 
-  // Get Controller Addresses
-  CONST UINT32 *CtrlAddress = (UINT32 *)FixedPcdGetPtr (PcdGpioCtrlAddr);
+  // Get Controller Addresses. The PCD is a packed array of UINT32 values.
+  if ((FixedPcdGetSize (PcdGpioCtrlAddr) % sizeof (UINT32)) != 0) {
+    DEBUG ((EFI_D_ERROR, "Invalid PcdGpioCtrlAddr byte size: %u\n",
+      FixedPcdGetSize (PcdGpioCtrlAddr)));
+    return EFI_COMPROMISED_DATA;
+  }
+
+  CONST UINT32 *CtrlAddress = (CONST UINT32 *)FixedPcdGetPtr (PcdGpioCtrlAddr);
   if (CtrlAddress[0] == MAX_UINT32) {
     return EFI_UNSUPPORTED;
   }
 
+  DEBUG ((EFI_D_ERROR, "GPIO controller table: %u entries (%u bytes)\n",
+    GPIO_CTRL_COUNT, FixedPcdGetSize (PcdGpioCtrlAddr)));
+
   // Go thru each Controller
   for (UINT8 i = 0; i < GPIO_CTRL_COUNT; i++) {
-    // Map Controller Memory
+    if ((CtrlAddress[i] == 0) || (CtrlAddress[i] == MAX_UINT32)) {
+      DEBUG ((EFI_D_ERROR, "Invalid GPIO controller address at index %u: 0x%08x\n",
+        i, CtrlAddress[i]));
+      return EFI_COMPROMISED_DATA;
+    }
+
+    DEBUG ((EFI_D_ERROR, "GPIO controller[%u] = 0x%08x\n", i, CtrlAddress[i]));
+
+    // Map Controller Memory. Do not install a partially initialized protocol.
     Status = MapMemoryRegion (CtrlAddress[i], GPIO_MMIO_LENGTH, EfiMemoryMappedIO);
     if (EFI_ERROR (Status)) {
-      DEBUG ((EFI_D_ERROR, "Failed to Map Controller %u Memory (0x%p)! Status = %r\n", i, CtrlAddress[i], Status));
-      continue;
+      DEBUG ((EFI_D_ERROR, "Failed to map GPIO controller[%u] at 0x%08x: %r\n",
+        i, CtrlAddress[i], Status));
+      return Status;
     }
 
     // Populate Controller Structure
     mCtrl[i] = (EFI_GPIO_CTRL *)(EFI_PHYSICAL_ADDRESS)CtrlAddress[i];
+    DEBUG ((EFI_D_ERROR, "GPIO controller[%u] mapped at %p\n", i, mCtrl[i]));
   }
 
   // Register GPIO Protocol

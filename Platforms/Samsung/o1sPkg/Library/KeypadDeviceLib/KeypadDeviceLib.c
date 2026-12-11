@@ -6,9 +6,10 @@
 #include <Library/TimerLib.h>
 #include <Library/DebugLib.h>
 #include <Library/IoLib.h>
-#define EXYNOS9840_GPA0_CON  0x15850080ULL
-#define EXYNOS9840_GPA0_DAT  0x15850084ULL
-#define GPA0_KEY_PIN_MASK    ((0xFU << 12) | (0xFU << 16))
+#define EXYNOS9840_ALIVE_BASE 0x15850000ULL
+#define EXYNOS9840_GPA0_CON   (EXYNOS9840_ALIVE_BASE + 0x80ULL)
+#define EXYNOS9840_GPA0_DAT   (EXYNOS9840_ALIVE_BASE + 0x84ULL)
+#define GPA0_KEY_PIN_MASK     ((0xFU << 12) | (0xFU << 16))
 
 STATIC BOOLEAN mGpa0Configured = FALSE;
 
@@ -191,6 +192,23 @@ KeypadInitializeKeyContextPrivate (KEY_CONTEXT_PRIVATE *Context)
 
 STATIC
 VOID
+KeypadDumpAliveRegisters (VOID)
+{
+  UINT32 Value;
+
+  // Dump the complete pinctrl_alive window used by the S5E9840 GPIO banks.
+  // Keep only non-zero words so the boot log is compact and useful.
+  for (UINTN Offset = 0; Offset <= 0x100; Offset += sizeof (UINT32)) {
+    Value = MmioRead32 ((UINTN)(EXYNOS9840_ALIVE_BASE + Offset));
+    if (Value != 0) {
+      DEBUG ((EFI_D_ERROR, "pinctrl_alive[0x%03x] @ 0x%08x = 0x%08x\n",
+        (UINT32)Offset, (UINT32)(EXYNOS9840_ALIVE_BASE + Offset), Value));
+    }
+  }
+}
+
+STATIC
+VOID
 KeypadEnsureGpa0 (VOID)
 {
   UINT32 Con;
@@ -208,8 +226,11 @@ KeypadEnsureGpa0 (VOID)
   mGpa0Configured = TRUE;
 
   Dat = MmioRead32 (EXYNOS9840_GPA0_DAT);
-  DEBUG ((EFI_D_ERROR, "Keypad GPA0_DAT=0x%x (VolUp=%d VolDn=%d)\n",
-    Dat, (Dat & (1U << 3)) ? 1 : 0, (Dat & (1U << 4)) ? 1 : 0));
+  DEBUG ((EFI_D_ERROR, "Keypad GPA0_DAT @ 0x%08x = 0x%08x (VolUp=%d VolDn=%d)\n",
+    (UINT32)EXYNOS9840_GPA0_DAT, Dat,
+    (Dat & (1U << 3)) ? 1 : 0, (Dat & (1U << 4)) ? 1 : 0));
+
+  KeypadDumpAliveRegisters ();
 }
 
 RETURN_STATUS

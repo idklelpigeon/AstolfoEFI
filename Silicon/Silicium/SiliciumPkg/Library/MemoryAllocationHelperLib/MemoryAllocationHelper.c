@@ -62,10 +62,39 @@ MapMemoryRegion (
       return EFI_UNSUPPORTED;
   }
 
-  // Add new Memory Space
-  Status = gDS->AddMemorySpace (MemoryType, Address, Length, 0xF);
-  if (EFI_ERROR (Status)) {
-    return Status;
+  //
+  // PEI may already have described this MMIO range through an AddDev
+  // resource HOB. Reuse an existing GCD MMIO descriptor instead of
+  // unconditionally calling AddMemorySpace() a second time.
+  //
+  {
+    EFI_GCD_MEMORY_SPACE_DESCRIPTOR GcdDescriptor;
+
+    Status = gDS->GetMemorySpaceDescriptor (Address, &GcdDescriptor);
+    if (EFI_ERROR (Status)) {
+      if (Status != EFI_NOT_FOUND) {
+        return Status;
+      }
+
+      Status = gDS->AddMemorySpace (MemoryType, Address, Length, 0xF);
+      if (EFI_ERROR (Status)) {
+        return Status;
+      }
+    } else {
+      if (GcdDescriptor.GcdMemoryType == EfiGcdMemoryTypeNonExistent) {
+        Status = gDS->AddMemorySpace (MemoryType, Address, Length, 0xF);
+        if (EFI_ERROR (Status)) {
+          return Status;
+        }
+      } else if (GcdDescriptor.GcdMemoryType != MemoryType) {
+        return EFI_ACCESS_DENIED;
+      } else if ((Address < GcdDescriptor.BaseAddress) ||
+                 (Length > GcdDescriptor.Length) ||
+                 ((Address - GcdDescriptor.BaseAddress) > (GcdDescriptor.Length - Length))) {
+        // The existing descriptor does not cover the entire requested range.
+        return EFI_ACCESS_DENIED;
+      }
+    }
   }
 
   // Set Memory Attributes
