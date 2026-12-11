@@ -5,7 +5,10 @@
 #include <Library/DevicePathLib.h>
 #include <Library/BootGraphics.h>
 #include <Library/UefiLib.h>
+#include <Library/MemoryAllocationLib.h>
 
+#include <Protocol/SimpleTextOut.h>
+#include <Protocol/BlockIo.h>
 #include <Protocol/EFIUsbMsd.h>
 
 #include "MassStorage.h"
@@ -15,6 +18,54 @@
 //
 STATIC EFI_GRAPHICS_OUTPUT_PROTOCOL *mGopProtocol;
 STATIC EFI_USB_MSD_PROTOCOL         *mUsbMsdProtocol;
+
+
+STATIC
+VOID
+MassStorageErrorScreenAndHalt (
+  IN CONST CHAR16 *ErrorCode,
+  IN EFI_STATUS    Status
+  )
+{
+  EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *ConOut;
+  UINTN                            Mode;
+  UINTN                            BestMode;
+  UINTN                            BestCells;
+
+  if (gST == NULL || gST->ConOut == NULL || gST->ConOut->Mode == NULL) {
+    return;
+  }
+
+  ConOut = gST->ConOut;
+  BestMode = ConOut->Mode->Mode;
+  BestCells = 0;
+
+  if (ConOut->QueryMode != NULL && ConOut->SetMode != NULL) {
+    for (Mode = 0; Mode < ConOut->Mode->MaxMode; Mode++) {
+      UINTN Columns;
+      UINTN Rows;
+
+      Columns = 0;
+      Rows = 0;
+      if (!EFI_ERROR (ConOut->QueryMode (ConOut, Mode, &Columns, &Rows)) &&
+          (Columns != 0) && (Rows != 0) && (Columns * Rows > BestCells)) {
+        BestCells = Columns * Rows;
+        BestMode = Mode;
+      }
+    }
+
+    if ((BestCells != 0) && (BestMode != ConOut->Mode->Mode)) {
+      ConOut->SetMode (ConOut, BestMode);
+    }
+  }
+
+  ConOut->ClearScreen (ConOut);
+  Print (L"ERR: %s %016lx\r\n", ErrorCode, (UINT64)Status);
+
+  while (TRUE) {
+    gBS->Stall (1000000);
+  }
+}
 
 VOID
 PrintUI (IN CHAR8 *Message)
@@ -63,7 +114,7 @@ GetPressedKey (IN BOOLEAN Wait)
   return Key;
 }
 
-VOID
+EFI_STATUS
 MassStorageStart ()
 {
   EFI_STATUS Status;
@@ -75,7 +126,7 @@ MassStorageStart ()
   Status = mUsbMsdProtocol->StartDevice (mUsbMsdProtocol);
   if (EFI_ERROR (Status)) {
     DEBUG ((EFI_D_ERROR, "%a: Failed to Start USB Device! Status = %r\n", __FUNCTION__, Status));
-    return;
+    return Status;
   }
 
   while (TRUE) {
@@ -93,7 +144,10 @@ MassStorageStart ()
   Status = mUsbMsdProtocol->StopDevice (mUsbMsdProtocol);
   if (EFI_ERROR (Status)) {
     DEBUG ((EFI_D_ERROR, "%a: Failed to Stop USB Device! Status = %r\n", __FUNCTION__, Status));
+    return Status;
   }
+
+  return EFI_SUCCESS;
 }
 
 EFI_STATUS
@@ -173,12 +227,36 @@ MassStorageEntry (
   IN EFI_HANDLE        ImageHandle,
   IN EFI_SYSTEM_TABLE *SystemTable)
 {
-  EFI_STATUS Status;
+  EFI_STATUS  Status;
+  EFI_HANDLE *BlockIoHandles = NULL;
+  UINTN       BlockIoHandleCount = 0;
+
+  // Require at least one Block I/O handle before attempting USB mass storage.
+  Status = gBS->LocateHandleBuffer (
+                  ByProtocol,
+                  &gEfiBlockIoProtocolGuid,
+                  NULL,
+                  &BlockIoHandleCount,
+                  &BlockIoHandles
+                  );
+  if (EFI_ERROR (Status) || (BlockIoHandleCount == 0)) {
+    if (BlockIoHandles != NULL) {
+      FreePool (BlockIoHandles);
+    }
+    if (!EFI_ERROR (Status)) {
+      Status = EFI_NOT_FOUND;
+    }
+    MassStorageErrorScreenAndHalt (L"M0", Status);
+    return Status;
+  }
+
+  FreePool (BlockIoHandles);
 
   // Locate GOP Protocol
   Status = gBS->HandleProtocol (gST->ConsoleOutHandle, &gEfiGraphicsOutputProtocolGuid, (VOID *)&mGopProtocol);
   if (EFI_ERROR (Status)) {
     DEBUG ((EFI_D_ERROR, "%a: Failed to Locate GOP Protocol! Status = %r\n", __FUNCTION__, Status));
+    MassStorageErrorScreenAndHalt (L"M1", Status);
     return Status;
   }
 
@@ -186,12 +264,17 @@ MassStorageEntry (
   Status = gBS->LocateProtocol (&gEfiUsbMsdProtocolGuid, NULL, (VOID *)&mUsbMsdProtocol);
   if (EFI_ERROR (Status)) {
     DEBUG ((EFI_D_ERROR, "%a: Failed to Locate USB MSD Protocol! Status = %r\n", __FUNCTION__, Status));
+    MassStorageErrorScreenAndHalt (L"M1", Status);
     return Status;
   }
 
   // Assign Storage Handles
   Status = AssignStorageHandles ();
   if (EFI_ERROR (Status)) {
+    MassStorageErrorScreenAndHalt (
+      (Status == EFI_NOT_FOUND) ? L"M0" : L"M1",
+      Status
+      );
     return Status;
   }
 
@@ -202,7 +285,11 @@ MassStorageEntry (
   DisplayBootGraphic (BG_MASS_STORAGE);
 
   // Start Mass Storage
-  MassStorageStart ();
+  Status = MassStorageStart ();
+  if (EFI_ERROR (Status)) {
+    MassStorageErrorScreenAndHalt (L"M1", Status);
+    return Status;
+  }
 
   // Unassign BLKIO Protocols
   for (UINT8 i = 0; i < MAX_UINT8; i++) {

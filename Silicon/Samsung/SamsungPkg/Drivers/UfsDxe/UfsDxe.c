@@ -6,6 +6,8 @@
 #include <Library/BaseMemoryLib.h>
 #include <Library/MemoryAllocationLib.h>
 #include <Library/DevicePathLib.h>
+#include <Library/UefiLib.h>
+#include <Protocol/SimpleTextOut.h>
 #include <Library/UfsHostBridge.h>
 
 #include <Library/PlatformUfsLib.h>
@@ -42,6 +44,54 @@ UINT8 gQueryParams[][5] = {
 };
 
 STATIC EFI_CHIP_INFO_PROTOCOL *mChipInfoProtocol;
+
+
+STATIC
+VOID
+UfsErrorScreenAndHalt (
+  IN CONST CHAR16 *ErrorCode,
+  IN EFI_STATUS    Status
+  )
+{
+  EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *ConOut;
+  UINTN                            Mode;
+  UINTN                            BestMode;
+  UINTN                            BestCells;
+
+  if (gST == NULL || gST->ConOut == NULL || gST->ConOut->Mode == NULL) {
+    return;
+  }
+
+  ConOut = gST->ConOut;
+  BestMode = ConOut->Mode->Mode;
+  BestCells = 0;
+
+  if (ConOut->QueryMode != NULL && ConOut->SetMode != NULL) {
+    for (Mode = 0; Mode < ConOut->Mode->MaxMode; Mode++) {
+      UINTN Columns;
+      UINTN Rows;
+
+      Columns = 0;
+      Rows = 0;
+      if (!EFI_ERROR (ConOut->QueryMode (ConOut, Mode, &Columns, &Rows)) &&
+          (Columns != 0) && (Rows != 0) && (Columns * Rows > BestCells)) {
+        BestCells = Columns * Rows;
+        BestMode = Mode;
+      }
+    }
+
+    if ((BestCells != 0) && (BestMode != ConOut->Mode->Mode)) {
+      ConOut->SetMode (ConOut, BestMode);
+    }
+  }
+
+  ConOut->ClearScreen (ConOut);
+  Print (L"ERR: %s %016lx\r\n", ErrorCode, (UINT64)Status);
+
+  while (TRUE) {
+    gBS->Stall (1000000);
+  }
+}
 
 STATIC
 VOID
@@ -387,27 +437,43 @@ UfsUtpWaitResponse (
 
 STATIC
 EFI_STATUS
-UfsUtpCheckResult (struct UfsHost *Ufs)
+UfsUtpCheckResult (
+  struct UfsHost *Ufs,
+  UINT8           ExpectedResponseType,
+  BOOLEAN         AllowNonZeroOcs
+  )
 {
   struct UfsUtrd *utrd = Ufs->UtrdAddr;
   struct UfsUpiu *resp = &Ufs->CmdDescAddr->ResponseUpiu;
   struct UfsUpiuHeader *hdr = &resp->Header;
 
-  if (Ufs->ScsiCmd)
+  if (Ufs->ScsiCmd != NULL) {
     Ufs->ScsiCmd->Status = hdr->Status;
-
-  if (utrd->dw[2] != OCS_SUCCESS)
-  {
-    // Only warn even if it's technically not SUCCESS, NOP throws OCS 01 but UFS works as normal.
-    DEBUG ((EFI_D_WARN, "UFS OCS=0x%02x response=0x%02x type=0x%02x\n", utrd->dw[2], hdr->Response, hdr->Type));
-  
-    return (hdr->Response != 0) ? EFI_DEVICE_ERROR : EFI_SUCCESS;
   }
 
-  /* OCS is good, but also check SCSI status for COMMAND UPIUs */
-  if (Ufs->ScsiCmd && hdr->Status != SCSI_STATUS_GOOD)
-  {
-    DEBUG ((EFI_D_ERROR, "UFS SCSI CHECK CONDITION status=0x%02x cdb0=0x%02x\n", hdr->Status, Ufs->ScsiCmd->Cdb[0]));
+  if (utrd->dw[2] != OCS_SUCCESS) {
+    DEBUG ((EFI_D_WARN, "UFS OCS=0x%02x response=0x%02x type=0x%02x\n",
+            utrd->dw[2], hdr->Response, hdr->Type));
+    if (!AllowNonZeroOcs) {
+      return EFI_DEVICE_ERROR;
+    }
+  }
+
+  if (hdr->Type != ExpectedResponseType) {
+    DEBUG ((EFI_D_ERROR, "UFS unexpected response type 0x%02x (expected 0x%02x)\n",
+            hdr->Type, ExpectedResponseType));
+    return EFI_DEVICE_ERROR;
+  }
+
+  if ((ExpectedResponseType == UPIU_TRANSACTION_QUERY_RSP) && (hdr->Response != 0)) {
+    DEBUG ((EFI_D_ERROR, "UFS QUERY response error 0x%02x\n", hdr->Response));
+    return EFI_DEVICE_ERROR;
+  }
+
+  /* Also check SCSI status for COMMAND UPIUs. */
+  if ((Ufs->ScsiCmd != NULL) && (hdr->Status != SCSI_STATUS_GOOD)) {
+    DEBUG ((EFI_D_ERROR, "UFS SCSI CHECK CONDITION status=0x%02x cdb0=0x%02x\n",
+            hdr->Status, Ufs->ScsiCmd->Cdb[0]));
     return EFI_DEVICE_ERROR;
   }
 
@@ -605,8 +671,9 @@ UfsUtpQueryProcess (struct UfsHost *Ufs, QueryIndex qry, UINT32 lun)
   if (UfsUtpWaitResponse(Ufs, UPIU_TRANSACTION_QUERY_REQ))
     return EFI_TIMEOUT;
 
-  if (EFI_ERROR(UfsUtpCheckResult(Ufs)))
+  if (EFI_ERROR (UfsUtpCheckResult (Ufs, UPIU_TRANSACTION_QUERY_RSP, FALSE))) {
     return EFI_DEVICE_ERROR;
+  }
 
   UfsQueryGetData(Ufs, qry);
 
@@ -650,7 +717,7 @@ UfsUtpCmdProcess (
   if (UfsUtpWaitResponse(Ufs, UPIU_TRANSACTION_COMMAND))
     return EFI_TIMEOUT;
 
-  return UfsUtpCheckResult(Ufs);
+  return UfsUtpCheckResult (Ufs, UPIU_TRANSACTION_RESPONSE, FALSE);
 }
 
 STATIC
@@ -665,7 +732,7 @@ UfsUtpNopProcess (struct UfsHost *Ufs)
   if (UfsUtpWaitResponse(Ufs, UPIU_TRANSACTION_NOP_OUT))
     return EFI_TIMEOUT;
 
-  return UfsUtpCheckResult(Ufs);
+  return UfsUtpCheckResult (Ufs, UPIU_TRANSACTION_NOP_IN, TRUE);
 }
 
 STATIC
@@ -800,22 +867,39 @@ UfsPreSetup (
 )
 {
   UINT32 Register;
-  DEBUG((EFI_D_INFO, "UFS pre-setup\n"));
-  
-  /* UFS_PHY_CONTROL : 1 = Isolation bypassed, PMU MPHY ON */
-  Register = MmioRead32((UINTN)Ufs->PhyIsoAddr);
-  if (!(Register & 1))
-  {
-    Register |= 1;
-    MmioWrite32((UINTN)Ufs->PhyIsoAddr, Register);
+  UINTN  Timeout;
+
+  DEBUG ((EFI_D_INFO, "UFS pre-setup\n"));
+
+  /* S5E9840 UFS_PHY_CONTROL bit 0 releases the MPHY isolation. */
+  Register = MmioRead32 ((UINTN)Ufs->PhyIsoAddr);
+  if ((Register & 1U) == 0) {
+    Register |= 1U;
+    MmioWrite32 ((UINTN)Ufs->PhyIsoAddr, Register);
+    Register = MmioRead32 ((UINTN)Ufs->PhyIsoAddr);
+  }
+
+  if ((Register & 1U) == 0) {
+    DEBUG ((EFI_D_ERROR, "UFS PHY isolation bit did not clear at 0x15860724\n"));
+    return EFI_DEVICE_ERROR;
   }
 
   /* VS_SW_RST */
   if((MmioRead32((UINTN)(Ufs->VsAddr + VS_FORCE_HCS)) >> 4) & 0xF)
     MmioWrite32((UINTN)(Ufs->VsAddr + VS_FORCE_HCS), 0);
 
-  MmioWrite32((UINTN)(Ufs->VsAddr + VS_SW_RST), 3);
-  while (MmioRead32((UINTN)(Ufs->VsAddr + VS_SW_RST))); // Wait for reset
+  MmioWrite32 ((UINTN)(Ufs->VsAddr + VS_SW_RST), 3);
+  for (Timeout = 0; Timeout < 100000; Timeout++) {
+    if (MmioRead32 ((UINTN)(Ufs->VsAddr + VS_SW_RST)) == 0) {
+      break;
+    }
+    MicroSecondDelay (1);
+  }
+
+  if (Timeout == 100000) {
+    DEBUG ((EFI_D_ERROR, "UFS vendor reset timed out\n"));
+    return EFI_TIMEOUT;
+  }
 
   /* VENDOR_SPECIFIC_IS[20] : clear UFS_IDLE_Indicator bit (if UFS_LINK is reset, this bit is asserted) */
   Register = MmioRead32((UINTN)(Ufs->VsAddr + VS_IS));
@@ -829,9 +913,18 @@ UfsPreSetup (
   // TODO: Handle broken HCE for boards that have it
   // Send reset host command and enable command when that quirk is present.
 
-  MmioWrite32((UINTN)(Ufs->IoAddr + REG_CONTROLLER_ENABLE), 1);
-  while(!(MmioRead32((UINTN)(Ufs->IoAddr + REG_CONTROLLER_ENABLE)) & 1))
-    MicroSecondDelay(1);
+  MmioWrite32 ((UINTN)(Ufs->IoAddr + REG_CONTROLLER_ENABLE), 1);
+  for (Timeout = 0; Timeout < 100000; Timeout++) {
+    if (MmioRead32 ((UINTN)(Ufs->IoAddr + REG_CONTROLLER_ENABLE)) & 1U) {
+      break;
+    }
+    MicroSecondDelay (1);
+  }
+
+  if (Timeout == 100000) {
+    DEBUG ((EFI_D_ERROR, "UFS host controller enable timed out\n"));
+    return EFI_TIMEOUT;
+  }
 
   /* ctrl refclkout */
   MmioWrite32((UINTN)(Ufs->VsAddr + VS_CLKSTOP_CTRL), MmioRead32((UINTN)(Ufs->VsAddr + VS_CLKSTOP_CTRL)) & ~(1 << 4));
@@ -913,28 +1006,37 @@ UfsPmcCommon (
 STATIC
 EFI_STATUS
 UfsInitInterface (
-  struct UfsHost *Ufs
-)
+  struct UfsHost *Ufs,
+  OUT CONST CHAR16 **FailureCode
+  )
 {
   struct UfsUicCmd LinkCmd = {UIC_CMD_DME_LINK_STARTUP, 0, 0, 0};
   struct UfsUicCmd LaneCmd = {UIC_CMD_DME_GET, (0x1540U << 16), 0, 0};
   struct UicPwrMode *Pmd = &Ufs->PmdCxt;
   EFI_STATUS Status;
 
-  DEBUG((EFI_D_INFO, "UFS Host interface init\n"));
+  DEBUG ((EFI_D_INFO, "UFS Host interface init\n"));
 
-  Status = UfsPreSetup(Ufs);
+  if (FailureCode != NULL) {
+    *FailureCode = L"U1";
+  }
+
+  Status = UfsPreSetup (Ufs);
   if (EFI_ERROR(Status))
   {
     DEBUG((EFI_D_ERROR, "UFS pre-setup failed\n"));
     return Status;
   }
 
-  DEBUG((EFI_D_INFO, "UFS pre-setup pass\n"));
+  DEBUG ((EFI_D_INFO, "UFS pre-setup pass\n"));
 
   // UfsPreVendorSetup stubbed out cause its empty on all plats
 
-  DEBUG((EFI_D_INFO, "Getting UFS Lanes\n"));
+  if (FailureCode != NULL) {
+    *FailureCode = L"U2";
+  }
+
+  DEBUG ((EFI_D_INFO, "Getting UFS Lanes\n"));
 
   Ufs->UicCmd = &LaneCmd;
   if(UfsSendUicCmd(Ufs))
@@ -966,7 +1068,11 @@ UfsInitInterface (
 
   DEBUG ((EFI_D_INFO, "UFS link is up\n"));
 
-  Status = UfsUpdateMaxGear(Ufs);
+  if (FailureCode != NULL) {
+    *FailureCode = L"U3";
+  }
+
+  Status = UfsUpdateMaxGear (Ufs);
   if (EFI_ERROR(Status))
   {
     DEBUG((EFI_D_ERROR, "UFS update max gear failed\n"));
@@ -1540,29 +1646,35 @@ InitUfsDriver (
   IN EFI_HANDLE        ImageHandle,
   IN EFI_SYSTEM_TABLE *SystemTable)
 {
-  EFI_STATUS Status;
-  struct UfsHost *Ufs = UfsAllocHost();
+  EFI_STATUS       Status;
+  CONST CHAR16    *FailureCode = L"U3";
+  UINTN            InstalledLuns = 0;
+  struct UfsHost  *Ufs = UfsAllocHost ();
+
+  if (Ufs == NULL) {
+    DEBUG ((EFI_D_ERROR, "Failed to allocate UFS host\n"));
+    UfsErrorScreenAndHalt (L"U1", EFI_OUT_OF_RESOURCES);
+    return EFI_OUT_OF_RESOURCES;
+  }
 
   Status = gBS->LocateProtocol (&gEfiChipInfoProtocolGuid, NULL, (VOID *)&mChipInfoProtocol);
   if (EFI_ERROR (Status)) {
     DEBUG ((EFI_D_ERROR, "Failed to Locate Chip Info Protocol! Status = %r\n", Status));
+    UfsErrorScreenAndHalt (L"U1", Status);
     return Status;
   }
 
-  if (!Ufs) {
-    DEBUG((EFI_D_ERROR, "Failed to allocate UFS host\n"));
-    ASSERT(FALSE);
-  }
-
-  Status = UfsInitHost(Ufs);
-  if (EFI_ERROR(Status)) {
-    DEBUG((EFI_D_ERROR, "Failed to initialize UFS host\n"));
+  Status = UfsInitHost (Ufs);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR, "Failed to initialize UFS host\n"));
+    UfsErrorScreenAndHalt (L"U1", Status);
     return Status;
   }
 
-  Status = UfsInitInterface(Ufs);
-  if (EFI_ERROR(Status)) {
-    DEBUG((EFI_D_ERROR, "Failed to initialize UFS interface\n"));
+  Status = UfsInitInterface (Ufs, &FailureCode);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR, "Failed to initialize UFS interface\n"));
+    UfsErrorScreenAndHalt (FailureCode, Status);
     return Status;
   }
 
@@ -1570,40 +1682,44 @@ InitUfsDriver (
     DEBUG ((EFI_D_INFO, "UFS bBootLunEn=0x%x\n", Ufs->Attributes.Array[UPIU_ATTR_ID_BOOTLUNEN]));
   }
 
-  for (UINT32 Lun = 0; Lun < 8; Lun++)
-  {
-    UINT64 BlkCnt;
-    UINT32 BlkSize;
-    UFS_LUN_DEV *Dev = AllocateZeroPool(sizeof(UFS_LUN_DEV));
+  for (UINT32 Lun = 0; Lun < 8; Lun++) {
+    UINT64                  BlkCnt;
+    UINT32                  BlkSize;
+    UFS_LUN_DEV            *Dev;
     EXYNOS_UFS_DEVICE_PATH *Dp;
-    EFI_HANDLE Handle = NULL;
+    EFI_HANDLE              Handle = NULL;
 
-    if (!Dev)
-    {
-      DEBUG((EFI_D_ERROR, "Failed to allocate UFS disk io struct\n"));
+    Dev = AllocateZeroPool (sizeof (UFS_LUN_DEV));
+    if (Dev == NULL) {
+      DEBUG ((EFI_D_ERROR, "Failed to allocate UFS disk I/O struct\n"));
       return EFI_OUT_OF_RESOURCES;
     }
 
     gQueryParams[DESC_R_UNIT_DESC][3] = (UINT8)Lun;
-    if (UfsUtpQueryRetry (Ufs, DESC_R_UNIT_DESC, Lun))
-    {
-      DEBUG((EFI_D_ERROR, "UFS LUN %d unit desc read failed\n", Lun));
-    }
-
-    if (!Ufs->UnitDesc[Lun].bLUEnable)
-    {
+    Status = UfsUtpQueryRetry (Ufs, DESC_R_UNIT_DESC, Lun);
+    if (EFI_ERROR (Status)) {
+      DEBUG ((EFI_D_ERROR, "UFS LUN %d unit descriptor read failed: %r\n", Lun, Status));
+      FreePool (Dev);
       continue;
     }
 
-    UfsRequestSense(Ufs, Lun);
-
-    Status = UfsReadCapacity(Ufs, Lun, &BlkCnt, &BlkSize);
-    if (EFI_ERROR(Status))
-    {
-      DEBUG((EFI_D_ERROR, "UFS LUN %d read capacity failed\n", Lun));
+    if (Ufs->UnitDesc[Lun].bLUEnable == 0) {
+      FreePool (Dev);
       continue;
     }
-    
+
+    UfsRequestSense (Ufs, Lun);
+
+    Status = UfsReadCapacity (Ufs, Lun, &BlkCnt, &BlkSize);
+    if (EFI_ERROR (Status) || (BlkCnt == 0) || (BlkSize == 0) || (BlkSize > UFS_MAX_XFER_LEN)) {
+      if (!EFI_ERROR (Status)) {
+        Status = EFI_DEVICE_ERROR;
+      }
+      DEBUG ((EFI_D_ERROR, "UFS LUN %d has invalid/unavailable capacity: %r\n", Lun, Status));
+      FreePool (Dev);
+      continue;
+    }
+
     Dev->Signature = UFS_LUN_SIGNATURE;
     Dev->Ufs = Ufs;
     Dev->Lun = Lun;
@@ -1615,7 +1731,7 @@ InitUfsDriver (
     Dev->Media.WriteCaching = FALSE;
     Dev->Media.BlockSize = BlkSize;
     Dev->Media.IoAlign = 0;
-    Dev->Media.LastBlock = (BlkCnt > 0) ? (BlkCnt - 1) : 0;
+    Dev->Media.LastBlock = BlkCnt - 1;
 
     Dev->BlockIo.Revision = EFI_BLOCK_IO_PROTOCOL_REVISION2;
     Dev->BlockIo.Media = &Dev->Media;
@@ -1634,25 +1750,41 @@ InitUfsDriver (
       DEBUG ((EFI_D_WARN, "UFS LUN %d inquiry failed: %r\n", Lun, Status));
     }
 
-    DEBUG ((EFI_D_INFO, "UFS Well known lun[%d]   %llu MB\n", Lun, (BlkCnt * BlkSize) / (1024 * 1024)));
+    DEBUG ((EFI_D_INFO, "UFS LUN[%d] capacity: %llu MB\n",
+            Lun, (BlkCnt * BlkSize) / (1024 * 1024)));
 
-    Dp = UfsBuildDevicePath((UINT8)Lun);
-    if (!Dp)
-    {
-      FreePool(Dev);
+    Dp = UfsBuildDevicePath ((UINT8)Lun);
+    if (Dp == NULL) {
+      FreePool (Dev);
       continue;
     }
 
-    Status = gBS->InstallMultipleProtocolInterfaces(&Handle, &gEfiBlockIoProtocolGuid, &Dev->BlockIo, &gEfiDiskInfoProtocolGuid, &Dev->DiskInfo, &gEfiDevicePathProtocolGuid, Dp, NULL);
-
+    Status = gBS->InstallMultipleProtocolInterfaces (
+                    &Handle,
+                    &gEfiBlockIoProtocolGuid,
+                    &Dev->BlockIo,
+                    &gEfiDiskInfoProtocolGuid,
+                    &Dev->DiskInfo,
+                    &gEfiDevicePathProtocolGuid,
+                    Dp,
+                    NULL
+                    );
     if (EFI_ERROR (Status)) {
-      DEBUG ((EFI_D_ERROR, "UFS LUN %d Failed to DiskIO Protocol!\n", Lun));
-      ASSERT_EFI_ERROR (Status);
+      DEBUG ((EFI_D_ERROR, "UFS LUN %d failed to install Block I/O: %r\n", Lun, Status));
+      FreePool (Dp);
+      FreePool (Dev);
+      continue;
     }
-    else
-    {
-      DEBUG ((EFI_D_ERROR, "UFS LUN %d DiskIO Protocol installed\n", Lun));
-    }
+
+    InstalledLuns++;
+    DEBUG ((EFI_D_INFO, "UFS LUN %d Block I/O installed\n", Lun));
+  }
+
+  if (InstalledLuns == 0) {
+    Status = EFI_NOT_FOUND;
+    DEBUG ((EFI_D_ERROR, "UFS initialized but installed zero Block I/O LUNs\n"));
+    UfsErrorScreenAndHalt (L"M0", Status);
+    return Status;
   }
 
   return EFI_SUCCESS;

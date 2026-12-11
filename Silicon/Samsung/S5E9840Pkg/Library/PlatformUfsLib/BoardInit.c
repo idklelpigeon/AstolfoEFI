@@ -74,10 +74,22 @@ UfsBoardInit (struct UfsHost *Ufs)
   Ufs->UniProAddr = (VOID *)(UINTN)EXYNOS9840_UNIPRO_BASE;
   Ufs->PhyPma = (VOID *)(UINTN)EXYNOS9840_PHY_PMA_BASE;
 
-  /* Power / PHY isolation addresses */
+  /* PMU UFS_PHY_CONTROL is 0x15860724; bit 0 releases MPHY isolation. */
   Ufs->DevPwrAddr = (VOID *)(UINTN)EXYNOS9840_GPG1_DAT;
   Ufs->DevPwrShift = 0;
   Ufs->PhyIsoAddr = (VOID *)(UINTN)EXYNOS9840_PMU_UFS_PHY_CONTROL;
+
+  Register = MmioRead32 ((UINTN)Ufs->PhyIsoAddr);
+  if ((Register & 1U) == 0) {
+    Register |= 1U;
+    MmioWrite32 ((UINTN)Ufs->PhyIsoAddr, Register);
+    Register = MmioRead32 ((UINTN)Ufs->PhyIsoAddr);
+  }
+
+  if ((Register & 1U) == 0) {
+    DEBUG ((EFI_D_ERROR, "S5E9840 UFS PHY isolation release failed at 0x15860724\n"));
+    return EFI_DEVICE_ERROR;
+  }
 
   Ufs->MclkRate = 166 * 1000 * 1000;
   Ufs->GearMode = 4;

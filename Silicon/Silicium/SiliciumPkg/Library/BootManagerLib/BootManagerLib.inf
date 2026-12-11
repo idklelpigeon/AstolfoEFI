@@ -41,6 +41,7 @@
   BootGraphicsLib
   DevicePathLib
   PrintLib
+  UefiLib
 
 [Pcd]
   gEfiMdePkgTokenSpaceGuid.PcdPlatformBootTimeOut
@@ -52,6 +53,7 @@
 
 [Protocols]
   gEfiUsbMsdProtocolGuid
+  gEfiBlockIoProtocolGuid
   gKeypadDeviceProtocolGuid
   gEfiGraphicsOutputProtocolGuid
   gEfiSimpleTextInputExProtocolGuid

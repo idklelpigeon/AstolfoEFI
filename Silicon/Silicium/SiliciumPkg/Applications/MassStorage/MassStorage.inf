@@ -19,6 +19,7 @@
   UefiBootServicesTableLib
   UefiRuntimeServicesTableLib
   UefiApplicationEntryPoint
+  MemoryAllocationLib
   BootGraphicsLib
   DevicePathLib
   UefiLib

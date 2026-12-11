@@ -22,8 +22,11 @@
 #include <Library/BootGraphics.h>
 #include <Library/DevicePathLib.h>
 #include <Library/PrintLib.h>
+#include <Library/UefiLib.h>
 
 #include <Protocol/FirmwareVolume2.h>
+#include <Protocol/SimpleTextOut.h>
+#include <Protocol/BlockIo.h>
 #include <Protocol/EFIUsbMsd.h>
 
 #include <Configuration/BootDevices.h>
@@ -43,6 +46,54 @@ STATIC EFI_GUID mPlatformBootManagerProtocolGuid = {
 STATIC EFI_GUID mMassStorageFileGuid = {
   0xFB14ECD8, 0x9432, 0x48B8, { 0xA6, 0x92, 0xAE, 0x4B, 0xC1, 0x9D, 0x56, 0x8B }
 };
+
+
+STATIC
+VOID
+BootManagerErrorScreenAndHalt (
+  IN CONST CHAR16 *ErrorCode,
+  IN EFI_STATUS    Status
+  )
+{
+  EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *ConOut;
+  UINTN                            Mode;
+  UINTN                            BestMode;
+  UINTN                            BestCells;
+
+  if (gST == NULL || gST->ConOut == NULL || gST->ConOut->Mode == NULL) {
+    return;
+  }
+
+  ConOut = gST->ConOut;
+  BestMode = ConOut->Mode->Mode;
+  BestCells = 0;
+
+  if (ConOut->QueryMode != NULL && ConOut->SetMode != NULL) {
+    for (Mode = 0; Mode < ConOut->Mode->MaxMode; Mode++) {
+      UINTN Columns;
+      UINTN Rows;
+
+      Columns = 0;
+      Rows = 0;
+      if (!EFI_ERROR (ConOut->QueryMode (ConOut, Mode, &Columns, &Rows)) &&
+          (Columns != 0) && (Rows != 0) && (Columns * Rows > BestCells)) {
+        BestCells = Columns * Rows;
+        BestMode = Mode;
+      }
+    }
+
+    if ((BestCells != 0) && (BestMode != ConOut->Mode->Mode)) {
+      ConOut->SetMode (ConOut, BestMode);
+    }
+  }
+
+  ConOut->ClearScreen (ConOut);
+  Print (L"ERR: %s %016lx\r\n", ErrorCode, (UINT64)Status);
+
+  while (TRUE) {
+    gBS->Stall (1000000);
+  }
+}
 
 //
 // BDS Combo Message
@@ -347,9 +398,32 @@ PlatformBootManagerAfterConsole ()
   EFI_STATUS                    Status          = EFI_SUCCESS;
   EFI_GRAPHICS_OUTPUT_PROTOCOL *GopProtocol     = NULL;
   VOID                         *UsbMsdInterface = NULL;
+  EFI_HANDLE                   *BlockIoHandles  = NULL;
+  UINTN                         BlockIoCount    = 0;
 
   // Connect all controllers before probing USB function/MSD drivers or attempting boot options.
   EfiBootManagerConnectAll ();
+
+  // Do not let UEFI Shell hide a failed storage bring-up behind an empty map.
+  Status = gBS->LocateHandleBuffer (
+                  ByProtocol,
+                  &gEfiBlockIoProtocolGuid,
+                  NULL,
+                  &BlockIoCount,
+                  &BlockIoHandles
+                  );
+  if (EFI_ERROR (Status) || (BlockIoCount == 0)) {
+    if (BlockIoHandles != NULL) {
+      FreePool (BlockIoHandles);
+    }
+    if (!EFI_ERROR (Status)) {
+      Status = EFI_NOT_FOUND;
+    }
+    BootManagerErrorScreenAndHalt (L"M0", Status);
+    return;
+  }
+
+  FreePool (BlockIoHandles);
 
   Status = gBS->LocateProtocol (&gEfiUsbMsdProtocolGuid, NULL, &UsbMsdInterface);
   DEBUG ((
@@ -409,8 +483,10 @@ PlatformBootManagerProcessBootCompletion (OUT EFI_BOOT_MANAGER_LOAD_OPTION *Boot
     return;
   }
 
-  if (IsMassStorageBootOption (BootOption)) {
+  if (IsMassStorageBootOption (BootOption) && EFI_ERROR (BootOption->Status)) {
     DEBUG ((EFI_D_ERROR, "[o1s] Mass Storage Mode returned with status: %r\n", BootOption->Status));
+    BootManagerErrorScreenAndHalt (L"M1", BootOption->Status);
+    return;
   }
 
   if (EFI_ERROR (BootOption->Status)) {
