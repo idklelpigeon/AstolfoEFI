@@ -210,8 +210,6 @@ KeypadEnsureGpio (VOID)
 {
   EFI_STATUS           Status;
   KEY_CONTEXT_PRIVATE *StaticContext;
-  BOOLEAN              VolUpRaw = FALSE;
-  BOOLEAN              VolDnRaw = FALSE;
 
   if (mGpioProtocol != NULL) {
     return TRUE;
@@ -222,25 +220,19 @@ KeypadEnsureGpio (VOID)
     return FALSE;
   }
 
-  // Volume Up Button (gpa0-3) -> enable pull-up and switch CON to FUNCTION_INPUT (0)
+  // Volume Up Button (gpa0-3) -> switch CON from 0xF (EINT) to FUNCTION_INPUT (0)
   StaticContext             = KeypadKeyCodeToKeyContext (115);
   StaticContext->BankNumber = 0;
   StaticContext->BankId     = BANK_ID_A;
   StaticContext->Pin        = 0x3;
-  mGpioProtocol->SetPull (BANK_ID_A, 0, 0x3, PULL_UP);
   mGpioProtocol->SetFunction (BANK_ID_A, 0, 0x3, FUNCTION_INPUT);
 
-  // Volume Down Button (gpa0-4) -> enable pull-up and switch CON to FUNCTION_INPUT (0)
+  // Volume Down Button (gpa0-4) -> switch CON from 0xF (EINT) to FUNCTION_INPUT (0)
   StaticContext             = KeypadKeyCodeToKeyContext (116);
   StaticContext->BankNumber = 0;
   StaticContext->BankId     = BANK_ID_A;
   StaticContext->Pin        = 0x4;
-  mGpioProtocol->SetPull (BANK_ID_A, 0, 0x4, PULL_UP);
   mGpioProtocol->SetFunction (BANK_ID_A, 0, 0x4, FUNCTION_INPUT);
-
-  mGpioProtocol->GetState (BANK_ID_A, 0, 0x3, &VolUpRaw);
-  mGpioProtocol->GetState (BANK_ID_A, 0, 0x4, &VolDnRaw);
-  DEBUG ((EFI_D_ERROR, "Keypad GPA0: VolUp=%d VolDn=%d\n", VolUpRaw, VolDnRaw));
 
   return TRUE;
 }
