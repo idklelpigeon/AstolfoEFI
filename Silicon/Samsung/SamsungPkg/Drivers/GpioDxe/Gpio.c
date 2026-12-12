@@ -8,8 +8,8 @@
   to third parties without the express written permission of Samsung Electronics.
 
   Alternatively, this program is free software in case of open source project
-  you can redistribute it and/or modify
-  it under the terms of the GNU General Public License version 2 as
+  you can redistribute it and/or modify it under the terms of the
+  GNU General Public License version 2 as
   published by the Free Software Foundation.
 **/
 
@@ -56,8 +56,6 @@ GetBankDetails (
         return EFI_COMPROMISED_DATA;
       }
 
-      DEBUG ((EFI_D_VERBOSE, "GPIO bank id=%u number=%u -> controller %u offset 0x%04x\n",
-        Id, Number, *CtrlNum, *Offset));
       return EFI_SUCCESS;
     }
   }
@@ -272,9 +270,6 @@ InitGpio (
     return EFI_UNSUPPORTED;
   }
 
-  DEBUG ((EFI_D_ERROR, "GPIO controller table: %u entries (%u bytes)\n",
-    GPIO_CTRL_COUNT, FixedPcdGetSize (PcdGpioCtrlAddr)));
-
   // Go thru each Controller
   for (UINT8 i = 0; i < GPIO_CTRL_COUNT; i++) {
     if ((CtrlAddress[i] == 0) || (CtrlAddress[i] == MAX_UINT32)) {
@@ -283,11 +278,9 @@ InitGpio (
       return EFI_COMPROMISED_DATA;
     }
 
-    DEBUG ((EFI_D_ERROR, "GPIO controller[%u] = 0x%08x\n", i, CtrlAddress[i]));
-
-    // Map Controller Memory. Do not install a partially initialized protocol.
+    // Map Controller Memory (EFI_ACCESS_DENIED means already mapped by MemoryMapLib).
     Status = MapMemoryRegion (CtrlAddress[i], GPIO_MMIO_LENGTH, EfiMemoryMappedIO);
-    if (EFI_ERROR (Status)) {
+    if (EFI_ERROR (Status) && Status != EFI_ACCESS_DENIED) {
       DEBUG ((EFI_D_ERROR, "Failed to map GPIO controller[%u] at 0x%08x: %r\n",
         i, CtrlAddress[i], Status));
       return Status;
@@ -295,7 +288,6 @@ InitGpio (
 
     // Populate Controller Structure
     mCtrl[i] = (EFI_GPIO_CTRL *)(EFI_PHYSICAL_ADDRESS)CtrlAddress[i];
-    DEBUG ((EFI_D_ERROR, "GPIO controller[%u] mapped at %p\n", i, mCtrl[i]));
   }
 
   // Register GPIO Protocol
