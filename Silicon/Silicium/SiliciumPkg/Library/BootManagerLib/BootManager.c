@@ -329,7 +329,8 @@ RegisterFvUiAppBootOption (
   // Locate UiApp in a firmware volume and build its FV-backed load option.
   Status = BuildBootManagerLoadOptionFromFv (&NewOption);
   if (EFI_ERROR (Status)) {
-    DEBUG ((EFI_D_ERROR, "[o1s] Failed to create UiApp boot option: %r\n", Status));
+    Print (L"BootManager (UiApp) failed: %r\n", Status);
+    gBS->Stall (5000000);
     return;
   }
 
@@ -356,7 +357,8 @@ RegisterFvUiAppBootOption (
   // this call, so it remains at BootOrder[1] as the fallback.
   Status = EfiBootManagerAddLoadOptionVariable (&NewOption, 0);
   if (EFI_ERROR (Status)) {
-    DEBUG ((EFI_D_ERROR, "[o1s] Failed to put UiApp first in BootOrder: %r\n", Status));
+    Print (L"BootManager (UiApp) failed: %r\n", Status);
+    gBS->Stall (5000000);
   }
 
   EfiBootManagerFreeLoadOption (&NewOption);
