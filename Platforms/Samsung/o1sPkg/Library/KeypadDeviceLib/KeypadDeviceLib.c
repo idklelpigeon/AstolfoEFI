@@ -47,28 +47,6 @@ KeySetState (
 
 STATIC
 inline
-BOOLEAN
-KeyGetState (
-  UINT16 ScanCode,
-  CHAR16 UnicodeChar)
-{
-  if (ScanCode && ScanCode < 0x18) {
-    if (!BitmapTest(gBitmapScanCodes, ScanCode)) {
-      return FALSE;
-    }
-  }
-
-  if (UnicodeChar && UnicodeChar < 0x7f) {
-    if (!BitmapTest(gBitmapUnicodeChars, UnicodeChar)) {
-      return FALSE;
-    }
-  }
-
-  return TRUE;
-}
-
-STATIC
-inline
 VOID
 LibKeyInitializeKeyContext (KEY_CONTEXT *Context)
 {
@@ -148,10 +126,6 @@ LibKeyUpdateKeyStatus (
 }
 
 STATIC KEY_CONTEXT_PRIVATE KeyContextPower;
-
-STATIC KEY_CONTEXT_PRIVATE *KeyList[] = {
-  &KeyContextPower
-};
 
 RETURN_STATUS
 EFIAPI
