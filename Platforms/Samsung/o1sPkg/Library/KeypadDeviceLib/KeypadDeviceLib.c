@@ -6,10 +6,16 @@
 #include <Library/TimerLib.h>
 #include <Library/DebugLib.h>
 #include <Library/IoLib.h>
+#include <Library/UefiBootServicesTableLib.h>
 
+#include <Protocol/EFIGpio.h>
+
+EFI_GPIO_PROTOCOL *mGpioProtocol = NULL;
 
 typedef struct {
   KEY_CONTEXT EfiKeyContext;
+  UINT8       BankNumber;
+  UINT8       BankId;
   UINT8       Pin;
 } KEY_CONTEXT_PRIVATE;
 
@@ -20,9 +26,6 @@ EFI_KEY_DATA gKeyDataPowerDown      = {.Key = {.ScanCode = SCAN_RIGHT,}};
 EFI_KEY_DATA gKeyDataPowerUp        = {.Key = {.ScanCode = SCAN_LEFT,}};
 EFI_KEY_DATA gKeyDataPowerLongpress = {.Key = {.ScanCode = SCAN_ESC,}};
 EFI_KEY_DATA gKeyDataEnter          = {.Key = {.UnicodeChar = CHAR_CARRIAGE_RETURN,}};
-
-#define EXYNOS9840_GPA0_CON 0x14EC0000ULL
-#define EXYNOS9840_GPA0_DAT 0x14EC0004ULL
 
 #define MS2NS(ms) (((UINT64)(ms)) * 1000000ULL)
 
@@ -176,42 +179,100 @@ STATIC KEY_CONTEXT_PRIVATE KeyContextVolumeDown;
 STATIC KEY_CONTEXT_PRIVATE KeyContextPower;
 
 STATIC KEY_CONTEXT_PRIVATE *KeyList[] = { &KeyContextVolumeUp, &KeyContextVolumeDown };
-STATIC BOOLEAN mGpa0InitializationAttempted = FALSE;
-STATIC BOOLEAN mGpa0Available = FALSE;
 
 STATIC
 VOID
 KeypadInitializeKeyContextPrivate (KEY_CONTEXT_PRIVATE *Context)
 {
-  Context->Pin = 0;
+  Context->BankNumber = 0;
+  Context->BankId     = 0;
+  Context->Pin        = 0;
+}
+
+STATIC
+KEY_CONTEXT_PRIVATE*
+KeypadKeyCodeToKeyContext (UINT32 KeyCode)
+{
+  if (KeyCode == 115) {
+    return &KeyContextVolumeUp;
+  } else if (KeyCode == 116) {
+    return &KeyContextVolumeDown;
+  } else if (KeyCode == 117) {
+    return &KeyContextPower;
+  }
+
+  return NULL;
+}
+
+STATIC
+BOOLEAN
+KeypadEnsureGpio (VOID)
+{
+  EFI_STATUS           Status;
+  EFI_GPIO_PROTOCOL   *GpioProtocol = NULL;
+  KEY_CONTEXT_PRIVATE *StaticContext;
+
+  if (mGpioProtocol != NULL) {
+    return TRUE;
+  }
+
+  Status = gBS->LocateProtocol (&gEfiGpioProtocolGuid, NULL, (VOID **)&GpioProtocol);
+  if (EFI_ERROR (Status) || GpioProtocol == NULL) {
+    return FALSE;
+  }
+
+  // Volume Up Button (gpa0-3) -> enable pull-up and select FUNCTION_INPUT (0).
+  StaticContext             = KeypadKeyCodeToKeyContext (115);
+  StaticContext->BankNumber = 0;
+  StaticContext->BankId     = BANK_ID_A;
+  StaticContext->Pin        = 0x3;
+
+  Status = GpioProtocol->SetPull (BANK_ID_A, 0, 0x3, PULL_UP);
+  if (EFI_ERROR (Status)) {
+    return FALSE;
+  }
+
+  Status = GpioProtocol->SetFunction (BANK_ID_A, 0, 0x3, FUNCTION_INPUT);
+  if (EFI_ERROR (Status)) {
+    return FALSE;
+  }
+
+  // Volume Down Button (gpa0-4) -> enable pull-up and select FUNCTION_INPUT (0).
+  StaticContext             = KeypadKeyCodeToKeyContext (116);
+  StaticContext->BankNumber = 0;
+  StaticContext->BankId     = BANK_ID_A;
+  StaticContext->Pin        = 0x4;
+
+  Status = GpioProtocol->SetPull (BANK_ID_A, 0, 0x4, PULL_UP);
+  if (EFI_ERROR (Status)) {
+    return FALSE;
+  }
+
+  Status = GpioProtocol->SetFunction (BANK_ID_A, 0, 0x4, FUNCTION_INPUT);
+  if (EFI_ERROR (Status)) {
+    return FALSE;
+  }
+
+  // Cache the protocol only after both pins have been configured successfully.
+  mGpioProtocol = GpioProtocol;
+
+  return TRUE;
 }
 
 RETURN_STATUS
 EFIAPI
 KeypadDeviceConstructor ()
 {
-  UINTN  Index;
-  UINT32 Dat;
+  UINTN Index;
 
   // Reset all keys
   for (Index = 0; Index < (sizeof(KeyList) / sizeof(KeyList[0])); Index++) {
     KeypadInitializeKeyContextPrivate(KeyList[Index]);
   }
 
-  // GPA0 pin 3 is Volume Up; pin 4 is Volume Down.
-  KeyContextVolumeUp.Pin   = 3;
-  KeyContextVolumeDown.Pin = 4;
-
-  // Validate the GPA0 data register once, then select input on pins 3 and 4.
-  // S-Boot has already configured the pull-ups; leave GPA0 PUD untouched.
-  if (!mGpa0InitializationAttempted) {
-    mGpa0InitializationAttempted = TRUE;
-    Dat = MmioRead32 (EXYNOS9840_GPA0_DAT);
-    if ((Dat != 0x00000000) && (Dat != 0xFFFFFFFF)) {
-      MmioAnd32 (EXYNOS9840_GPA0_CON, ~((0xFU << 12) | (0xFU << 16)));
-      mGpa0Available = TRUE;
-    }
-  }
+  // Try locating GPIO protocol now; if GpioDxe hasn't dispatched yet,
+  // KeypadDeviceGetKeys() will retry via KeypadEnsureGpio().
+  KeypadEnsureGpio ();
 
   return RETURN_SUCCESS;
 }
@@ -239,23 +300,22 @@ KeypadDeviceGetKeys (
   KEYPAD_RETURN_API      *KeypadReturnApi,
   UINT64                  Delta)
 {
-  UINT32  Dat;
-  BOOLEAN IsPressed;
+  EFI_STATUS Status    = EFI_SUCCESS;
+  BOOLEAN    IsPressed = FALSE;
 
-  if (!mGpa0Available) {
-    return EFI_SUCCESS;
-  }
-
-  Dat = MmioRead32 (EXYNOS9840_GPA0_DAT);
-  if ((Dat == 0x00000000) || (Dat == 0xFFFFFFFF)) {
+  if (!KeypadEnsureGpio ()) {
     return EFI_SUCCESS;
   }
 
   for (UINTN Index = 0; Index < (sizeof(KeyList) / sizeof(KeyList[0])); Index++) {
     KEY_CONTEXT_PRIVATE *Context = KeyList[Index];
 
-    IsPressed = ((Dat & (1U << Context->Pin)) == 0);
-    LibKeyUpdateKeyStatus (&Context->EfiKeyContext, KeypadReturnApi, IsPressed, Delta);
+    Status = mGpioProtocol->GetState (Context->BankId, Context->BankNumber, Context->Pin, &IsPressed);
+    if (EFI_ERROR (Status)) {
+      return Status;
+    }
+
+    LibKeyUpdateKeyStatus (&Context->EfiKeyContext, KeypadReturnApi, !IsPressed, Delta);
   }
 
   return EFI_SUCCESS;
