@@ -26,6 +26,7 @@
 
 #include <Protocol/FirmwareVolume2.h>
 #include <Protocol/SimpleTextOut.h>
+#include <Protocol/SimpleTextInEx.h>
 #include <Protocol/BlockIo.h>
 #include <Protocol/EFIUsbMsd.h>
 
@@ -98,7 +99,98 @@ BootManagerErrorScreenAndHalt (
 //
 // BDS Combo Message
 //
-STATIC CONST CHAR8 *ComboMessage = "[Volume Up] Boot Manager";
+STATIC CONST CHAR8 *ComboMessage = "[Power / Vol+] Boot Manager";
+
+STATIC EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL *mPowerKeyInputExProtocol = NULL;
+STATIC VOID                              *mPowerKeyNotifyHandle      = NULL;
+STATIC BOOLEAN                            mPowerKeyBootManagerFlag   = FALSE;
+
+STATIC
+EFI_STATUS
+EFIAPI
+PowerKeyNotify (
+  IN EFI_KEY_DATA *KeyData
+  )
+{
+  mPowerKeyBootManagerFlag = TRUE;
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+RegisterPowerKeyNotify (
+  IN EFI_DEVICE_PATH_PROTOCOL *DevicePath
+  )
+{
+  EFI_STATUS                 Status;
+  EFI_HANDLE                 InputHandle;
+  EFI_DEVICE_PATH_PROTOCOL  *RemainingDevicePath;
+  EFI_KEY_DATA               KeyData;
+
+  RemainingDevicePath = DevicePath;
+  Status = gBS->LocateDevicePath (
+                  &gEfiSimpleTextInputExProtocolGuid,
+                  &RemainingDevicePath,
+                  &InputHandle
+                  );
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR, "%a: Failed to locate Power-key input path: %r\\n", __FUNCTION__, Status));
+    return Status;
+  }
+
+  Status = gBS->HandleProtocol (
+                  InputHandle,
+                  &gEfiSimpleTextInputExProtocolGuid,
+                  (VOID **)&mPowerKeyInputExProtocol
+                  );
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR, "%a: Failed to get Power-key input protocol: %r\\n", __FUNCTION__, Status));
+    mPowerKeyInputExProtocol = NULL;
+    return Status;
+  }
+
+  KeyData.KeyState.KeyToggleState = 0;
+  KeyData.KeyState.KeyShiftState  = 0;
+  KeyData.Key.UnicodeChar         = CHAR_NULL;
+  KeyData.Key.ScanCode            = SCAN_DOWN;
+
+  Status = mPowerKeyInputExProtocol->RegisterKeyNotify (
+                                       mPowerKeyInputExProtocol,
+                                       &KeyData,
+                                       &PowerKeyNotify,
+                                       &mPowerKeyNotifyHandle
+                                       );
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR, "%a: Failed to register Power-key Boot Manager notify: %r\\n", __FUNCTION__, Status));
+    mPowerKeyNotifyHandle = NULL;
+  }
+
+  return Status;
+}
+
+STATIC
+VOID
+UnregisterPowerKeyNotify (
+  VOID
+  )
+{
+  EFI_STATUS Status;
+
+  if ((mPowerKeyInputExProtocol == NULL) || (mPowerKeyNotifyHandle == NULL)) {
+    return;
+  }
+
+  Status = mPowerKeyInputExProtocol->UnregisterKeyNotify (
+                                      mPowerKeyInputExProtocol,
+                                      mPowerKeyNotifyHandle
+                                      );
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR, "%a: Failed to unregister Power-key Boot Manager notify: %r\\n", __FUNCTION__, Status));
+  }
+
+  mPowerKeyNotifyHandle = NULL;
+  mPowerKeyInputExProtocol = NULL;
+}
 
 STATIC
 BOOLEAN
@@ -448,6 +540,15 @@ PlatformBootManagerAfterConsole ()
 
   // Register Key Callback
   Status = RegisterKeyCallback ((EFI_DEVICE_PATH_PROTOCOL *)&KeypadDevicePath);
+  if (!EFI_ERROR (Status)) {
+    EFI_STATUS PowerKeyStatus;
+
+    PowerKeyStatus = RegisterPowerKeyNotify ((EFI_DEVICE_PATH_PROTOCOL *)&KeypadDevicePath);
+    if (EFI_ERROR (PowerKeyStatus)) {
+      DEBUG ((EFI_D_ERROR, "%a: Power-key Boot Manager notify unavailable: %r\\n", __FUNCTION__, PowerKeyStatus));
+    }
+  }
+
   if (!EFI_ERROR (Status) && GopProtocol != NULL) {
     // Set Screen Resolution
     UINT32 ScreenWidth  = GopProtocol->Mode->Info->HorizontalResolution;
@@ -503,11 +604,12 @@ PlatformBootManagerPriorityBoot (IN OUT UINT16 **BootNext)
   EFI_BOOT_MANAGER_LOAD_OPTION LoadOption;
   BOOLEAN                      BootManagerFlag;
 
-  // Unregister Key Callback
+  // Unregister Key Callbacks
   UnregisterKeyCallback ();
+  UnregisterPowerKeyNotify ();
 
-  // Get Boot Manager Flag
-  BootManagerFlag = EnterBootManager ();
+  // Get Boot Manager Flag (Volume Up or short-press Power)
+  BootManagerFlag = (EnterBootManager () || mPowerKeyBootManagerFlag);
   if (BootManagerFlag == FALSE) {
     return;
   }
