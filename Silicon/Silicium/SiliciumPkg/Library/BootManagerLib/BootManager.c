@@ -352,7 +352,6 @@ VOID
 EFIAPI
 PlatformBootManagerWaitCallback (IN UINT16 TimeoutRemain)
 {
-  EFI_STATUS                    Status;
   EFI_INPUT_KEY                 Key;
   EFI_GRAPHICS_OUTPUT_BLT_PIXEL Color;
   UINT32                        Gpa0Dat;
