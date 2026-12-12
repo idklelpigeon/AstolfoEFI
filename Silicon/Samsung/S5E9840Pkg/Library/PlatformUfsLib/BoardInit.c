@@ -96,30 +96,10 @@ UfsBoardInit (struct UfsHost *Ufs)
 
   UfsSetUniProClk (Ufs);
 
-  /* GPIO: RST_N and REFCLK */
-  Status = mGpioProtocol->SetPull(BANK_ID_F, 2, 0, PULL_NONE);
-  if (EFI_ERROR (Status)) {
-    DEBUG ((EFI_D_ERROR, "Failed to set GPIO pull for RST_N! Status = %r\n", Status));
-    return Status;
-  }
-
-  Status = mGpioProtocol->SetPull(BANK_ID_F, 2, 1, PULL_NONE);
-  if (EFI_ERROR (Status)) {
-    DEBUG ((EFI_D_ERROR, "Failed to set GPIO pull for REFCLK! Status = %r\n", Status));
-    return Status;
-  }
-
-  Status = mGpioProtocol->SetFunction(BANK_ID_F, 2, 0, FUNCTION_2);
-  if (EFI_ERROR (Status)) {
-    DEBUG ((EFI_D_ERROR, "Failed to configure GPIO pin for RST_N! Status = %r\n", Status));
-    return Status;
-  }
-
-  Status = mGpioProtocol->SetFunction(BANK_ID_F, 2, 1, FUNCTION_2);
-  if (EFI_ERROR (Status)) {
-    DEBUG ((EFI_D_ERROR, "Failed to configure GPIO pin for REFCLK! Status = %r\n", Status));
-    return Status;
-  }
+  /*
+   * S-Boot already initialized UFS and configured GPF2[0] (RST_N) and
+   * GPF2[1] (REFCLK) in pinctrl_hsi1 before gating/locking HSI1 GPIO APB access.
+   */
 
   /* XBOOTLDO GPG1[0] */
   Status = mGpioProtocol->SetFunction(BANK_ID_G, 1, 0, FUNCTION_OUTPUT);
