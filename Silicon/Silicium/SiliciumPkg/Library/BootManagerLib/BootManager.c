@@ -93,6 +93,128 @@ PollBootManagerTriggerKeys (
   return Triggered;
 }
 
+
+STATIC EFI_GUID mUiAppFileGuid = {
+  0x462CAA21,
+  0x7614,
+  0x4503,
+  { 0x83, 0x6E, 0x8A, 0xB6, 0xF4, 0x66, 0x23, 0x31 }
+};
+
+STATIC
+EFI_STATUS
+BuildBootManagerLoadOptionFromFv (
+  IN OUT EFI_BOOT_MANAGER_LOAD_OPTION *LoadOption
+  )
+{
+  EFI_STATUS                        Status;
+  EFI_HANDLE                        *FvHandleBuffer;
+  UINTN                             FvHandleCount;
+  UINTN                             Index;
+  EFI_FIRMWARE_VOLUME2_PROTOCOL     *Fv;
+  EFI_GUID                          *UiAppFileGuid;
+  VOID                              *ImageBuffer;
+  UINTN                             ImageSize;
+  UINT32                            AuthenticationStatus;
+  MEDIA_FW_VOL_FILEPATH_DEVICE_PATH FileNode;
+  EFI_DEVICE_PATH_PROTOCOL          *DevicePath;
+
+  if (LoadOption == NULL) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  //
+  // Prefer the platform PCD, retaining the upstream UiApp FILE_GUID as a
+  // fallback in case the PCD is not available in this build.
+  //
+  UiAppFileGuid = (EFI_GUID *)PcdGetPtr (PcdBootManagerMenuFile);
+  if (UiAppFileGuid == NULL) {
+    UiAppFileGuid = &mUiAppFileGuid;
+  }
+
+  FvHandleBuffer = NULL;
+  FvHandleCount  = 0;
+  Status = gBS->LocateHandleBuffer (
+                  ByProtocol,
+                  &gEfiFirmwareVolume2ProtocolGuid,
+                  NULL,
+                  &FvHandleCount,
+                  &FvHandleBuffer
+                  );
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  Status = EFI_NOT_FOUND;
+  for (Index = 0; Index < FvHandleCount; Index++) {
+    Fv = NULL;
+    Status = gBS->HandleProtocol (
+                    FvHandleBuffer[Index],
+                    &gEfiFirmwareVolume2ProtocolGuid,
+                    (VOID **)&Fv
+                    );
+    if (EFI_ERROR (Status)) {
+      continue;
+    }
+
+    //
+    // Verify this volume contains the UiApp executable before constructing
+    // a device path rooted at this exact firmware-volume handle.
+    //
+    ImageBuffer          = NULL;
+    ImageSize            = 0;
+    AuthenticationStatus = 0;
+    Status = Fv->ReadSection (
+                   Fv,
+                   UiAppFileGuid,
+                   EFI_SECTION_PE32,
+                   0,
+                   &ImageBuffer,
+                   &ImageSize,
+                   &AuthenticationStatus
+                   );
+    if (EFI_ERROR (Status)) {
+      if (ImageBuffer != NULL) {
+        FreePool (ImageBuffer);
+      }
+
+      continue;
+    }
+
+    if (ImageBuffer != NULL) {
+      FreePool (ImageBuffer);
+    }
+
+    EfiInitializeFwVolDevicepathNode (&FileNode, UiAppFileGuid);
+    DevicePath = AppendDevicePathNode (
+                   DevicePathFromHandle (FvHandleBuffer[Index]),
+                   (EFI_DEVICE_PATH_PROTOCOL *)&FileNode
+                   );
+    if (DevicePath == NULL) {
+      Status = EFI_OUT_OF_RESOURCES;
+      continue;
+    }
+
+    Status = EfiBootManagerInitializeLoadOption (
+               LoadOption,
+               LoadOptionNumberUnassigned,
+               LoadOptionTypeBoot,
+               LOAD_OPTION_CATEGORY_APP | LOAD_OPTION_ACTIVE | LOAD_OPTION_HIDDEN,
+               L"Boot Manager",
+               DevicePath,
+               NULL,
+               0
+               );
+    FreePool (DevicePath);
+    if (!EFI_ERROR (Status)) {
+      break;
+    }
+  }
+
+  FreePool (FvHandleBuffer);
+  return Status;
+}
+
 STATIC
 VOID
 RegisterFvShellBootOption (
@@ -295,7 +417,6 @@ PlatformBootManagerAfterConsole ()
     Gpa0Dat = MmioRead32 (0x14EC0004ULL);
     Gpa0Pud = MmioRead32 (0x14EC0008ULL);
     DEBUG ((EFI_D_INFO, "GPA0 CON=0x%08x DAT=0x%08x PUD=0x%08x\n", Gpa0Con, Gpa0Dat, Gpa0Pud));
-    Print (L"GPA0 CON=0x%08x DAT=0x%08x PUD=0x%08x\n", Gpa0Con, Gpa0Dat, Gpa0Pud);
     mGpa0RegistersLogged = TRUE;
   }
 
@@ -385,15 +506,48 @@ PlatformBootManagerPriorityBoot (IN OUT UINT16 **BootNext)
     return;
   }
 
-  // Get Boot Manager Load Option
+  ZeroMem (&LoadOption, sizeof (LoadOption));
+
+  // Prefer the shared Microsoft helper, then locate UiApp from its actual FV.
   Status = MsBootOptionsLibGetBootManagerMenu (&LoadOption, NULL);
   if (EFI_ERROR (Status)) {
-    DEBUG ((EFI_D_ERROR, "%a: Failed to get Boot Manager Load Option! Status = %r", __FUNCTION__, Status));
-    return;
+    DEBUG ((EFI_D_ERROR, "%a: Failed to get Boot Manager Load Option! Status = %r\n", __FUNCTION__, Status));
+    Print (
+      L"[Boot Manager] GetBootManagerMenu failed: Status=0x%016lx (%r). Trying direct FV lookup.\n",
+      (UINT64)Status,
+      Status
+      );
+
+    Status = BuildBootManagerLoadOptionFromFv (&LoadOption);
+    if (EFI_ERROR (Status)) {
+      DEBUG ((EFI_D_ERROR, "%a: Failed to locate UiApp in any firmware volume! Status = %r\n", __FUNCTION__, Status));
+      Print (
+        L"[Boot Manager] UiApp FV lookup failed: Status=0x%016lx (%r).\n",
+        (UINT64)Status,
+        Status
+        );
+      return;
+    }
   }
 
-  // Execute Boot Manager Load Option
-  EfiBootManagerBoot           (&LoadOption);
+  // Execute Boot Manager Load Option and report both returned status values.
+  Status = EfiBootManagerBoot (&LoadOption);
+  if (EFI_ERROR (Status) || EFI_ERROR (LoadOption.Status)) {
+    DEBUG ((
+      EFI_D_ERROR,
+      "[o1s] UiApp boot failed: Status = %r, LoadOption.Status = %r\n",
+      Status,
+      LoadOption.Status
+      ));
+    Print (
+      L"[Boot Manager] UiApp launch failed: Status=0x%016lx (%r), LoadOption.Status=0x%016lx (%r).\n",
+      (UINT64)Status,
+      Status,
+      (UINT64)LoadOption.Status,
+      LoadOption.Status
+      );
+  }
+
   EfiBootManagerFreeLoadOption (&LoadOption);
 }
 
