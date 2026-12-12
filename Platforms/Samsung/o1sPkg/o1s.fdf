@@ -105,10 +105,18 @@ READ_LOCK_STATUS   = TRUE
   INF SiliciumPkg/Drivers/KeypadDxe/KeypadDxe.inf
   INF SiliciumPkg/Drivers/KeypadDeviceDxe/KeypadDeviceDxe.inf
 
-  # UEFI Shell
-  INF ShellPkg/Application/Shell/Shell.inf
+  # Firmware-volume filesystem exposes startup.nsh to UEFI Shell.
+  INF MdeModulePkg/Universal/FvSimpleFileSystemDxe/FvSimpleFileSystemDxe.inf
 
+  # UEFI Shell and UiApp's HII form-rendering engine.
+  INF ShellPkg/Application/Shell/Shell.inf
+  INF MdeModulePkg/Universal/DisplayEngineDxe/DisplayEngineDxe.inf
   INF MdeModulePkg/Application/UiApp/UiApp.inf
+
+  FILE FREEFORM = A71D4B52-8C36-4F09-BE25-6A90D3C7814E {
+    SECTION RAW = o1sPkg/startup.nsh
+    SECTION UI = "startup.nsh"
+  }
 
   !include SamsungPkg/Extra.fdf.inc
 

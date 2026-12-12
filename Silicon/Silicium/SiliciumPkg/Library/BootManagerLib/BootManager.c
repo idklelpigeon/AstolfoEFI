@@ -313,6 +313,55 @@ RegisterFvShellBootOption (
   FreePool (HandleBuffer);
 }
 
+
+STATIC
+VOID
+RegisterFvUiAppBootOption (
+  VOID
+  )
+{
+  EFI_STATUS                   Status;
+  EFI_BOOT_MANAGER_LOAD_OPTION NewOption;
+  EFI_BOOT_MANAGER_LOAD_OPTION *BootOptions;
+  UINTN                        BootOptionCount;
+  UINTN                        Index;
+
+  // Locate UiApp in a firmware volume and build its FV-backed load option.
+  Status = BuildBootManagerLoadOptionFromFv (&NewOption);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR, "[o1s] Failed to create UiApp boot option: %r\n", Status));
+    return;
+  }
+
+  // Remove any older UiApp entry so this one is always first in BootOrder.
+  BootOptions     = NULL;
+  BootOptionCount = 0;
+  BootOptions = EfiBootManagerGetLoadOptions (&BootOptionCount, LoadOptionTypeBoot);
+  for (Index = 0; Index < BootOptionCount; Index++) {
+    if ((BootOptions[Index].Description != NULL) &&
+        (StrCmp (BootOptions[Index].Description, L"Boot Manager") == 0)) {
+      Status = EfiBootManagerDeleteLoadOptionVariable (
+                 BootOptions[Index].OptionNumber,
+                 LoadOptionTypeBoot
+                 );
+      if (EFI_ERROR (Status)) {
+        DEBUG ((EFI_D_ERROR, "[o1s] Failed to remove old Boot Manager entry: %r\n", Status));
+      }
+    }
+  }
+
+  EfiBootManagerFreeLoadOptions (BootOptions, BootOptionCount);
+
+  // Insert UiApp at BootOrder[0]. Shell is registered immediately before
+  // this call, so it remains at BootOrder[1] as the fallback.
+  Status = EfiBootManagerAddLoadOptionVariable (&NewOption, 0);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR, "[o1s] Failed to put UiApp first in BootOrder: %r\n", Status));
+  }
+
+  EfiBootManagerFreeLoadOption (&NewOption);
+}
+
 VOID
 EFIAPI
 PlatformBootManagerBeforeConsole ()
@@ -434,9 +483,6 @@ PlatformBootManagerAfterConsole ()
     DEBUG ((EFI_D_ERROR, "%a: Failed to Display Boot Logo! Status = %r\n", __FUNCTION__, Status));
   }
 
-  // Keep UEFI Shell first; Mass Storage Mode remains registered by the default-options library.
-  RegisterFvShellBootOption ();
-
   // Register the Volume-Up Boot Manager callback.
   Status = RegisterKeyCallback ((EFI_DEVICE_PATH_PROTOCOL *)&KeypadDevicePath);
 
@@ -452,6 +498,10 @@ PlatformBootManagerAfterConsole ()
 
   // Execute Secondary After Console
   DeviceBootManagerAfterConsole ();
+
+  // Register Shell first, then put UiApp ahead of it as the default target.
+  RegisterFvShellBootOption ();
+  RegisterFvUiAppBootOption ();
 }
 
 VOID
@@ -471,6 +521,13 @@ PlatformBootManagerProcessBootCompletion (OUT EFI_BOOT_MANAGER_LOAD_OPTION *Boot
   }
 
   if (EFI_ERROR (BootOption->Status)) {
+    if ((BootOption->Description != NULL) &&
+        (StrCmp (BootOption->Description, L"Boot Manager") == 0)) {
+      Print (L"BootManager (UiApp) failed: %r\n", BootOption->Status);
+      gBS->Stall (5000000);
+      return;
+    }
+
     DEBUG ((
       EFI_D_ERROR,
       "[o1s] Boot option %s returned error %r; holding this screen for 2 seconds before the next boot option.\n",
@@ -503,45 +560,21 @@ PlatformBootManagerPriorityBoot (IN OUT UINT16 **BootNext)
     return;
   }
 
-  LoadOption.Status = EFI_SUCCESS;
-
-  // Prefer the shared Microsoft helper, then locate UiApp from its actual FV.
-  Status = MsBootOptionsLibGetBootManagerMenu (&LoadOption, NULL);
+  // Locate UiApp directly in the FV so the device path uses the volume that
+  // actually contains the application, rather than the currently loaded image.
+  Status = BuildBootManagerLoadOptionFromFv (&LoadOption);
   if (EFI_ERROR (Status)) {
-    DEBUG ((EFI_D_ERROR, "%a: Failed to get Boot Manager Load Option! Status = %r\n", __FUNCTION__, Status));
-    Print (
-      L"[Boot Manager] GetBootManagerMenu failed: Status=0x%016lx (%r). Trying direct FV lookup.\n",
-      (UINT64)Status,
-      Status
-      );
-
-    Status = BuildBootManagerLoadOptionFromFv (&LoadOption);
-    if (EFI_ERROR (Status)) {
-      DEBUG ((EFI_D_ERROR, "%a: Failed to locate UiApp in any firmware volume! Status = %r\n", __FUNCTION__, Status));
-      Print (
-        L"[Boot Manager] UiApp FV lookup failed: Status=0x%016lx (%r).\n",
-        (UINT64)Status,
-        Status
-        );
-      return;
-    }
+    Print (L"BootManager (UiApp) failed: %r\n", Status);
+    gBS->Stall (5000000);
+    return;
   }
 
   // EfiBootManagerBoot is VOID; it records the application result in LoadOption.Status.
   EfiBootManagerBoot (&LoadOption);
-  if (EFI_ERROR (LoadOption.Status)) {
-    DEBUG ((
-      EFI_D_ERROR,
-      "[o1s] UiApp boot failed: LoadOption.Status = %r\n",
-      LoadOption.Status
-      ));
-    Print (
-      L"[Boot Manager] UiApp launch failed: Status=0x%016lx (%r), LoadOption.Status=0x%016lx (%r).\n",
-      (UINT64)Status,
-      Status,
-      (UINT64)LoadOption.Status,
-      LoadOption.Status
-      );
+  Status = LoadOption.Status;
+  if (EFI_ERROR (Status)) {
+    Print (L"BootManager (UiApp) failed: %r\n", Status);
+    gBS->Stall (5000000);
   }
 
   EfiBootManagerFreeLoadOption (&LoadOption);
