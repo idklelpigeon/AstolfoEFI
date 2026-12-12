@@ -96,7 +96,7 @@ RegisterKeyNotify (
                                   NotifyHandle
                                   );
   if (EFI_ERROR (Status)) {
-    DEBUG ((EFI_D_ERROR, "%a: Failed to Register Key Notify for scan code 0x%x! Status = %r\\n",
+    DEBUG ((EFI_D_ERROR, "%a: Failed to Register Key Notify for scan code 0x%x! Status = %r\n",
       __FUNCTION__, ScanCode, Status));
     return Status;
   }
@@ -146,7 +146,7 @@ UnregisterKeyCallback ()
   if (mVolumeUpNotifyHandle != NULL) {
     Status = mSimpleInExProtocol->UnregisterKeyNotify (mSimpleInExProtocol, mVolumeUpNotifyHandle);
     if (EFI_ERROR (Status)) {
-      DEBUG ((EFI_D_ERROR, "%a: Failed to Unregister Volume Up Key Notify! Status = %r\\n", __FUNCTION__, Status));
+      DEBUG ((EFI_D_ERROR, "%a: Failed to Unregister Volume Up Key Notify! Status = %r\n", __FUNCTION__, Status));
     } else {
       mVolumeUpNotifyHandle = NULL;
     }
@@ -155,7 +155,7 @@ UnregisterKeyCallback ()
   if (mVolumeDownNotifyHandle != NULL) {
     Status = mSimpleInExProtocol->UnregisterKeyNotify (mSimpleInExProtocol, mVolumeDownNotifyHandle);
     if (EFI_ERROR (Status)) {
-      DEBUG ((EFI_D_ERROR, "%a: Failed to Unregister Volume Down Key Notify! Status = %r\\n", __FUNCTION__, Status));
+      DEBUG ((EFI_D_ERROR, "%a: Failed to Unregister Volume Down Key Notify! Status = %r\n", __FUNCTION__, Status));
     } else {
       mVolumeDownNotifyHandle = NULL;
     }
