@@ -530,13 +530,12 @@ PlatformBootManagerPriorityBoot (IN OUT UINT16 **BootNext)
     }
   }
 
-  // Execute Boot Manager Load Option and report both returned status values.
-  Status = EfiBootManagerBoot (&LoadOption);
-  if (EFI_ERROR (Status) || EFI_ERROR (LoadOption.Status)) {
+  // EfiBootManagerBoot is VOID; it records the application result in LoadOption.Status.
+  EfiBootManagerBoot (&LoadOption);
+  if (EFI_ERROR (LoadOption.Status)) {
     DEBUG ((
       EFI_D_ERROR,
-      "[o1s] UiApp boot failed: Status = %r, LoadOption.Status = %r\n",
-      Status,
+      "[o1s] UiApp boot failed: LoadOption.Status = %r\n",
       LoadOption.Status
       ));
     Print (
