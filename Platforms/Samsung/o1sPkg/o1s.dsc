@@ -82,6 +82,11 @@
   KeypadDeviceLib|o1sPkg/Library/KeypadDeviceLib/KeypadDeviceLib.inf
   FileExplorerLib|MdeModulePkg/Library/FileExplorerLib/FileExplorerLib.inf
 
+  #
+  # Display Libraries
+  #
+  CustomizedDisplayLib|MdeModulePkg/Library/CustomizedDisplayLib/CustomizedDisplayLib.inf
+
 [Components]
   #
   # ACPI Tables
