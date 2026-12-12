@@ -9,6 +9,44 @@
 
 #define EXYNOS9840_GPA0_DAT 0x15850084ULL
 
+#define ALIVE_DAT_REGISTER_COUNT       9
+#define ALIVE_MONITOR_DURATION_NS      300000000000ULL
+#define ALIVE_MONITOR_SECOND_DUMP_NS   3000000000ULL
+
+STATIC CONST UINTN mAliveDatRegisters[ALIVE_DAT_REGISTER_COUNT] = {
+  0x15850004,
+  0x15850024,
+  0x15850044,
+  0x15850064,
+  0x15850084,
+  0x158500A4,
+  0x158500C4,
+  0x158500E4,
+  0x15850104
+};
+
+STATIC
+VOID
+KeypadLogAliveDatSnapshot (
+  IN CONST CHAR8  *Reason,
+  IN CONST UINT32 *Dat
+  )
+{
+  DEBUG ((EFI_D_ERROR,
+    "ALIVE DAT %a: [0x15850004]=0x%08x [0x15850024]=0x%08x [0x15850044]=0x%08x [0x15850064]=0x%08x [0x15850084]=0x%08x [0x158500A4]=0x%08x [0x158500C4]=0x%08x [0x158500E4]=0x%08x [0x15850104]=0x%08x\n",
+    Reason,
+    Dat[0],
+    Dat[1],
+    Dat[2],
+    Dat[3],
+    Dat[4],
+    Dat[5],
+    Dat[6],
+    Dat[7],
+    Dat[8]
+    ));
+}
+
 typedef struct {
   KEY_CONTEXT EfiKeyContext;
   UINT8       Pin;
@@ -198,20 +236,6 @@ KeypadDeviceConstructor ()
   KeyContextVolumeUp.Pin   = 3;
   KeyContextVolumeDown.Pin = 4;
 
-  DEBUG ((EFI_D_ERROR,
-    "ALIVE DAT: [0x15850004]=0x%08x [0x15850024]=0x%08x [0x15850044]=0x%08x [0x15850064]=0x%08x [0x15850084]=0x%08x [0x158500A4]=0x%08x [0x158500C4]=0x%08x [0x158500E4]=0x%08x [0x15850104]=0x%08x\n",
-    MmioRead32 (0x15850004),
-    MmioRead32 (0x15850024),
-    MmioRead32 (0x15850044),
-    MmioRead32 (0x15850064),
-    MmioRead32 (0x15850084),
-    MmioRead32 (0x158500A4),
-    MmioRead32 (0x158500C4),
-    MmioRead32 (0x158500E4),
-    MmioRead32 (0x15850104)
-    ));
-
-
   return RETURN_SUCCESS;
 }
 
@@ -238,8 +262,58 @@ KeypadDeviceGetKeys (
   KEYPAD_RETURN_API      *KeypadReturnApi,
   UINT64                  Delta)
 {
-  UINT32  Dat;
-  BOOLEAN IsPressed;
+  STATIC UINT32  PrevDat[ALIVE_DAT_REGISTER_COUNT] = {0};
+  STATIC UINT64  ElapsedNs = 0;
+  STATIC BOOLEAN DatInitialized = FALSE;
+  STATIC BOOLEAN SecondSnapshotPrinted = FALSE;
+  UINT32         CurDat[ALIVE_DAT_REGISTER_COUNT];
+  UINT32         Dat;
+  BOOLEAN        IsPressed;
+  BOOLEAN        MonitorActive;
+  UINTN          Index;
+
+  // Delta is supplied in nanoseconds by KeypadTimerHandler().
+  MonitorActive = (ElapsedNs < ALIVE_MONITOR_DURATION_NS);
+  if (MonitorActive) {
+    if (Delta >= (ALIVE_MONITOR_DURATION_NS - ElapsedNs)) {
+      ElapsedNs = ALIVE_MONITOR_DURATION_NS;
+    } else {
+      ElapsedNs += Delta;
+    }
+
+    for (Index = 0; Index < ALIVE_DAT_REGISTER_COUNT; Index++) {
+      CurDat[Index] = MmioRead32 (mAliveDatRegisters[Index]);
+    }
+
+    if (!DatInitialized) {
+      for (Index = 0; Index < ALIVE_DAT_REGISTER_COUNT; Index++) {
+        PrevDat[Index] = CurDat[Index];
+      }
+
+      KeypadLogAliveDatSnapshot ("initial", CurDat);
+      DatInitialized = TRUE;
+    } else {
+      for (Index = 0; Index < ALIVE_DAT_REGISTER_COUNT; Index++) {
+        if (CurDat[Index] != PrevDat[Index]) {
+          DEBUG ((EFI_D_ERROR,
+            "ALIVE DAT change: 0x%08x 0x%08x -> 0x%08x xor=0x%08x\n",
+            (UINT32)mAliveDatRegisters[Index],
+            PrevDat[Index],
+            CurDat[Index],
+            (PrevDat[Index] ^ CurDat[Index])
+            ));
+
+          PrevDat[Index] = CurDat[Index];
+        }
+      }
+    }
+
+    // Repeat the full snapshot after ClearScreen() has had time to run.
+    if (!SecondSnapshotPrinted && (ElapsedNs >= ALIVE_MONITOR_SECOND_DUMP_NS)) {
+      KeypadLogAliveDatSnapshot ("3-second", CurDat);
+      SecondSnapshotPrinted = TRUE;
+    }
+  }
 
   Dat = MmioRead32 (EXYNOS9840_GPA0_DAT);
   if ((Dat == 0x00000000) || (Dat == 0xFFFFFFFF)) {
