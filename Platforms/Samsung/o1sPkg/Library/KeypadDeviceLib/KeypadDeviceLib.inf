@@ -22,3 +22,6 @@
   TimerLib
   DebugLib
   IoLib
+
+[Protocols]
+  gEfiGpioProtocolGuid
