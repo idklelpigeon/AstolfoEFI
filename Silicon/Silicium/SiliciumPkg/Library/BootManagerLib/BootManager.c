@@ -94,7 +94,7 @@ PollBootManagerTriggerKeys (
 }
 
 
-STATIC EFI_GUID mUiAppFileGuid = {
+STATIC CONST EFI_GUID mUiAppFileGuid = {
   0x462CAA21,
   0x7614,
   0x4503,
@@ -127,10 +127,7 @@ BuildBootManagerLoadOptionFromFv (
   // Prefer the platform PCD, retaining the upstream UiApp FILE_GUID as a
   // fallback in case the PCD is not available in this build.
   //
-  UiAppFileGuid = (EFI_GUID *)PcdGetPtr (PcdBootManagerMenuFile);
-  if (UiAppFileGuid == NULL) {
-    UiAppFileGuid = &mUiAppFileGuid;
-  }
+  UiAppFileGuid = (EFI_GUID *)&mUiAppFileGuid;
 
   FvHandleBuffer = NULL;
   FvHandleCount  = 0;
