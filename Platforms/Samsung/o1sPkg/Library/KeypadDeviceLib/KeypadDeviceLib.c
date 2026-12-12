@@ -7,6 +7,8 @@
 #include <Library/DebugLib.h>
 #include <Library/IoLib.h>
 
+#define EXYNOS9840_GPA0_CON  0x14EC0000ULL
+#define EXYNOS9840_GPA0_DAT  0x14EC0004ULL
 #define EXYNOS9840_POWER_DAT 0x15850044ULL
 
 typedef struct {
@@ -91,8 +93,12 @@ LibKeyUpdateKeyStatus (
           Context->Time   = 0;
           Context->Repeat = TRUE;
         } else if (!Context->Longpress && Context->Time >= MS2NS(500)) {
-          // Long-press Power emits Enter to select the highlighted entry.
-          KeypadReturnApi->PushEfikeyBufTail (KeypadReturnApi, &gKeyDataEnter);
+          // Long-press Volume Down or Power emits Enter.
+          if ((Context->KeyData.Key.ScanCode == SCAN_DOWN) ||
+              (Context->KeyData.Key.UnicodeChar == CHAR_CARRIAGE_RETURN)) {
+            KeypadReturnApi->PushEfikeyBufTail (KeypadReturnApi, &gKeyDataEnter);
+          }
+
           Context->Longpress = TRUE;
         }
       } else {
@@ -125,12 +131,28 @@ LibKeyUpdateKeyStatus (
   }
 }
 
+STATIC KEY_CONTEXT_PRIVATE KeyContextVolumeUp;
+STATIC KEY_CONTEXT_PRIVATE KeyContextVolumeDown;
 STATIC KEY_CONTEXT_PRIVATE KeyContextPower;
+
+STATIC KEY_CONTEXT_PRIVATE *KeyList[] = {
+  &KeyContextVolumeUp,
+  &KeyContextVolumeDown,
+  &KeyContextPower
+};
+
+STATIC BOOLEAN mGpa0Initialized = FALSE;
 
 RETURN_STATUS
 EFIAPI
 KeypadDeviceConstructor ()
 {
+  if (!mGpa0Initialized) {
+    // Switch GPA0[3:4] from EINT (0xF) to input (0x0), preserving other pins.
+    MmioAnd32 (EXYNOS9840_GPA0_CON, ~((0xFU << 12) | (0xFU << 16)));
+    mGpa0Initialized = TRUE;
+  }
+
   return RETURN_SUCCESS;
 }
 
@@ -138,9 +160,18 @@ EFI_STATUS
 EFIAPI
 KeypadDeviceReset (KEYPAD_DEVICE_PROTOCOL *This)
 {
-  LibKeyInitializeKeyContext (&KeyContextPower.EfiKeyContext);
-  KeyContextPower.EfiKeyContext.KeyData.Key.ScanCode = SCAN_UP;
-  KeyContextPower.EfiKeyContext.KeyData.Key.UnicodeChar = 0;
+  UINTN Index;
+
+  for (Index = 0; Index < (sizeof (KeyList) / sizeof (KeyList[0])); Index++) {
+    LibKeyInitializeKeyContext (&KeyList[Index]->EfiKeyContext);
+  }
+
+  KeyContextVolumeUp.EfiKeyContext.KeyData.Key.ScanCode = SCAN_UP;
+  KeyContextVolumeUp.EfiKeyContext.KeyData.Key.UnicodeChar = 0;
+  KeyContextVolumeDown.EfiKeyContext.KeyData.Key.ScanCode = SCAN_DOWN;
+  KeyContextVolumeDown.EfiKeyContext.KeyData.Key.UnicodeChar = 0;
+  KeyContextPower.EfiKeyContext.KeyData.Key.ScanCode = 0;
+  KeyContextPower.EfiKeyContext.KeyData.Key.UnicodeChar = CHAR_CARRIAGE_RETURN;
 
   return EFI_SUCCESS;
 }
@@ -153,12 +184,22 @@ KeypadDeviceGetKeys (
   UINT64                  Delta
   )
 {
-  UINT32  Dat;
+  UINT32  Gpa0Dat;
+  UINT32  PowerDat;
   BOOLEAN IsPressed;
 
-  Dat = MmioRead32 (EXYNOS9840_POWER_DAT);
-  if ((Dat != 0x00000000) && (Dat != 0xFFFFFFFF)) {
-    IsPressed = ((Dat & 0x1U) == 0);
+  Gpa0Dat = MmioRead32 (EXYNOS9840_GPA0_DAT);
+  if ((Gpa0Dat != 0x00000000) && (Gpa0Dat != 0xFFFFFFFF)) {
+    IsPressed = ((Gpa0Dat & (1U << 3)) == 0);
+    LibKeyUpdateKeyStatus (&KeyContextVolumeUp.EfiKeyContext, KeypadReturnApi, IsPressed, Delta);
+
+    IsPressed = ((Gpa0Dat & (1U << 4)) == 0);
+    LibKeyUpdateKeyStatus (&KeyContextVolumeDown.EfiKeyContext, KeypadReturnApi, IsPressed, Delta);
+  }
+
+  PowerDat = MmioRead32 (EXYNOS9840_POWER_DAT);
+  if ((PowerDat != 0x00000000) && (PowerDat != 0xFFFFFFFF)) {
+    IsPressed = ((PowerDat & 0x1U) == 0);
     LibKeyUpdateKeyStatus (&KeyContextPower.EfiKeyContext, KeypadReturnApi, IsPressed, Delta);
   }
 
