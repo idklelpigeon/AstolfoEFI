@@ -7,49 +7,10 @@
 #include <Library/DebugLib.h>
 #include <Library/IoLib.h>
 
-#define EXYNOS9840_GPA0_DAT 0x15850084ULL
-
-#define ALIVE_DAT_REGISTER_COUNT       9
-#define ALIVE_MONITOR_DURATION_NS      300000000000ULL
-#define ALIVE_MONITOR_SECOND_DUMP_NS   3000000000ULL
-
-STATIC CONST UINTN mAliveDatRegisters[ALIVE_DAT_REGISTER_COUNT] = {
-  0x15850004,
-  0x15850024,
-  0x15850044,
-  0x15850064,
-  0x15850084,
-  0x158500A4,
-  0x158500C4,
-  0x158500E4,
-  0x15850104
-};
-
-STATIC
-VOID
-KeypadLogAliveDatSnapshot (
-  IN CONST CHAR8  *Reason,
-  IN CONST UINT32 *Dat
-  )
-{
-  DEBUG ((EFI_D_ERROR,
-    "ALIVE DAT %a: [0x15850004]=0x%08x [0x15850024]=0x%08x [0x15850044]=0x%08x [0x15850064]=0x%08x [0x15850084]=0x%08x [0x158500A4]=0x%08x [0x158500C4]=0x%08x [0x158500E4]=0x%08x [0x15850104]=0x%08x\n",
-    Reason,
-    Dat[0],
-    Dat[1],
-    Dat[2],
-    Dat[3],
-    Dat[4],
-    Dat[5],
-    Dat[6],
-    Dat[7],
-    Dat[8]
-    ));
-}
+#define EXYNOS9840_POWER_DAT 0x15850044ULL
 
 typedef struct {
   KEY_CONTEXT EfiKeyContext;
-  UINT8       Pin;
 } KEY_CONTEXT_PRIVATE;
 
 UINTN gBitmapScanCodes[BITMAP_NUM_WORDS(0x18)]    = {0};
@@ -155,7 +116,7 @@ LibKeyUpdateKeyStatus (
           Context->Time   = 0;
           Context->Repeat = TRUE;
         } else if (!Context->Longpress && Context->Time >= MS2NS(500)) {
-          // Long-press Volume Down emits Enter (CHAR_CARRIAGE_RETURN) to select menu options
+          // Long-press Power emits Enter (CHAR_CARRIAGE_RETURN) to select the highlighted option
           if (Context->KeyData.Key.ScanCode == SCAN_DOWN) {
             KeypadReturnApi->PushEfikeyBufTail (KeypadReturnApi, &gKeyDataEnter);
           } else if (Context->KeyData.Key.UnicodeChar == CHAR_CARRIAGE_RETURN) {
@@ -179,7 +140,7 @@ LibKeyUpdateKeyStatus (
         }
       } else {
         if (!Context->Longpress) {
-          // Short press: emit SCAN_UP or SCAN_DOWN
+          // Short press: emit the configured navigation scan code
           KeypadReturnApi->PushEfikeyBufTail (KeypadReturnApi, &Context->KeyData);
           Context->State = KEYSTATE_LONGPRESS_RELEASE;
         } else if (Context->Time >= MS2NS(10)) {
@@ -207,35 +168,15 @@ LibKeyUpdateKeyStatus (
   }
 }
 
-STATIC KEY_CONTEXT_PRIVATE KeyContextVolumeUp;
-STATIC KEY_CONTEXT_PRIVATE KeyContextVolumeDown;
 STATIC KEY_CONTEXT_PRIVATE KeyContextPower;
 
-STATIC KEY_CONTEXT_PRIVATE *KeyList[] = { &KeyContextVolumeUp, &KeyContextVolumeDown };
-
-STATIC
-VOID
-KeypadInitializeKeyContextPrivate (KEY_CONTEXT_PRIVATE *Context)
-{
-  Context->Pin = 0;
-}
+STATIC KEY_CONTEXT_PRIVATE *KeyList[] = { &KeyContextPower };
 
 RETURN_STATUS
 EFIAPI
 KeypadDeviceConstructor ()
 {
-  UINTN Index;
-
-  // Reset all keys
-  for (Index = 0; Index < (sizeof(KeyList) / sizeof(KeyList[0])); Index++) {
-    KeypadInitializeKeyContextPrivate(KeyList[Index]);
-  }
-
-  // S-Boot has already configured GPA0[3:4] as pull-up inputs.
-  // Keep the hardware configuration untouched; only sample GPA0_DAT.
-  KeyContextVolumeUp.Pin   = 3;
-  KeyContextVolumeDown.Pin = 4;
-
+  // Sample the already-configured Power key line without changing GPIO CON/PUD.
   return RETURN_SUCCESS;
 }
 
@@ -243,14 +184,8 @@ EFI_STATUS
 EFIAPI
 KeypadDeviceReset (KEYPAD_DEVICE_PROTOCOL *This)
 {
-  LibKeyInitializeKeyContext(&KeyContextVolumeUp.EfiKeyContext);
-  KeyContextVolumeUp.EfiKeyContext.KeyData.Key.ScanCode   = SCAN_UP;
-
-  LibKeyInitializeKeyContext(&KeyContextVolumeDown.EfiKeyContext);
-  KeyContextVolumeDown.EfiKeyContext.KeyData.Key.ScanCode = SCAN_DOWN;
-
-  LibKeyInitializeKeyContext(&KeyContextPower.EfiKeyContext);
-  KeyContextPower.EfiKeyContext.KeyData.Key.UnicodeChar   = CHAR_CARRIAGE_RETURN;
+  LibKeyInitializeKeyContext (&KeyContextPower.EfiKeyContext);
+  KeyContextPower.EfiKeyContext.KeyData.Key.ScanCode = SCAN_DOWN;
 
   return EFI_SUCCESS;
 }
@@ -260,71 +195,22 @@ EFIAPI
 KeypadDeviceGetKeys (
   KEYPAD_DEVICE_PROTOCOL *This,
   KEYPAD_RETURN_API      *KeypadReturnApi,
-  UINT64                  Delta)
+  UINT64                  Delta
+  )
 {
-  STATIC UINT32  PrevDat[ALIVE_DAT_REGISTER_COUNT] = {0};
-  STATIC UINT64  ElapsedNs = 0;
-  STATIC BOOLEAN DatInitialized = FALSE;
-  STATIC BOOLEAN SecondSnapshotPrinted = FALSE;
-  UINT32         CurDat[ALIVE_DAT_REGISTER_COUNT];
-  UINT32         Dat;
-  BOOLEAN        IsPressed;
-  BOOLEAN        MonitorActive;
-  UINTN          Index;
+  UINT32  Dat;
+  BOOLEAN IsPressed;
+  UINTN   Index;
 
-  // Delta is supplied in nanoseconds by KeypadTimerHandler().
-  MonitorActive = (ElapsedNs < ALIVE_MONITOR_DURATION_NS);
-  if (MonitorActive) {
-    if (Delta >= (ALIVE_MONITOR_DURATION_NS - ElapsedNs)) {
-      ElapsedNs = ALIVE_MONITOR_DURATION_NS;
-    } else {
-      ElapsedNs += Delta;
+  Dat = MmioRead32 (EXYNOS9840_POWER_DAT);
+  if ((Dat != 0x00000000) && (Dat != 0xFFFFFFFF)) {
+    IsPressed = ((Dat & 0x1U) == 0);
+
+    for (Index = 0; Index < (sizeof(KeyList) / sizeof(KeyList[0])); Index++) {
+      KEY_CONTEXT_PRIVATE *Context = KeyList[Index];
+
+      LibKeyUpdateKeyStatus (&Context->EfiKeyContext, KeypadReturnApi, IsPressed, Delta);
     }
-
-    for (Index = 0; Index < ALIVE_DAT_REGISTER_COUNT; Index++) {
-      CurDat[Index] = MmioRead32 (mAliveDatRegisters[Index]);
-    }
-
-    if (!DatInitialized) {
-      for (Index = 0; Index < ALIVE_DAT_REGISTER_COUNT; Index++) {
-        PrevDat[Index] = CurDat[Index];
-      }
-
-      KeypadLogAliveDatSnapshot ("initial", CurDat);
-      DatInitialized = TRUE;
-    } else {
-      for (Index = 0; Index < ALIVE_DAT_REGISTER_COUNT; Index++) {
-        if (CurDat[Index] != PrevDat[Index]) {
-          DEBUG ((EFI_D_ERROR,
-            "ALIVE DAT change: 0x%08x 0x%08x -> 0x%08x xor=0x%08x\n",
-            (UINT32)mAliveDatRegisters[Index],
-            PrevDat[Index],
-            CurDat[Index],
-            (PrevDat[Index] ^ CurDat[Index])
-            ));
-
-          PrevDat[Index] = CurDat[Index];
-        }
-      }
-    }
-
-    // Repeat the full snapshot after ClearScreen() has had time to run.
-    if (!SecondSnapshotPrinted && (ElapsedNs >= ALIVE_MONITOR_SECOND_DUMP_NS)) {
-      KeypadLogAliveDatSnapshot ("3-second", CurDat);
-      SecondSnapshotPrinted = TRUE;
-    }
-  }
-
-  Dat = MmioRead32 (EXYNOS9840_GPA0_DAT);
-  if ((Dat == 0x00000000) || (Dat == 0xFFFFFFFF)) {
-    return EFI_SUCCESS;
-  }
-
-  for (UINTN Index = 0; Index < (sizeof(KeyList) / sizeof(KeyList[0])); Index++) {
-    KEY_CONTEXT_PRIVATE *Context = KeyList[Index];
-
-    IsPressed = ((Dat & (1U << Context->Pin)) == 0);
-    LibKeyUpdateKeyStatus (&Context->EfiKeyContext, KeypadReturnApi, IsPressed, Delta);
   }
 
   return EFI_SUCCESS;
