@@ -134,7 +134,7 @@ RegisterPowerKeyNotify (
                   &InputHandle
                   );
   if (EFI_ERROR (Status)) {
-    DEBUG ((EFI_D_ERROR, "%a: Failed to locate Power-key input path: %r\\n", __FUNCTION__, Status));
+    DEBUG ((EFI_D_ERROR, "%a: Failed to locate Power-key input path: %r\n", __FUNCTION__, Status));
     return Status;
   }
 
@@ -144,7 +144,7 @@ RegisterPowerKeyNotify (
                   (VOID **)&mPowerKeyInputExProtocol
                   );
   if (EFI_ERROR (Status)) {
-    DEBUG ((EFI_D_ERROR, "%a: Failed to get Power-key input protocol: %r\\n", __FUNCTION__, Status));
+    DEBUG ((EFI_D_ERROR, "%a: Failed to get Power-key input protocol: %r\n", __FUNCTION__, Status));
     mPowerKeyInputExProtocol = NULL;
     return Status;
   }
@@ -161,7 +161,7 @@ RegisterPowerKeyNotify (
                                        &mPowerKeyNotifyHandle
                                        );
   if (EFI_ERROR (Status)) {
-    DEBUG ((EFI_D_ERROR, "%a: Failed to register Power-key Boot Manager notify: %r\\n", __FUNCTION__, Status));
+    DEBUG ((EFI_D_ERROR, "%a: Failed to register Power-key Boot Manager notify: %r\n", __FUNCTION__, Status));
     mPowerKeyNotifyHandle = NULL;
   }
 
@@ -185,7 +185,7 @@ UnregisterPowerKeyNotify (
                                       mPowerKeyNotifyHandle
                                       );
   if (EFI_ERROR (Status)) {
-    DEBUG ((EFI_D_ERROR, "%a: Failed to unregister Power-key Boot Manager notify: %r\\n", __FUNCTION__, Status));
+    DEBUG ((EFI_D_ERROR, "%a: Failed to unregister Power-key Boot Manager notify: %r\n", __FUNCTION__, Status));
   }
 
   mPowerKeyNotifyHandle = NULL;
@@ -545,7 +545,7 @@ PlatformBootManagerAfterConsole ()
 
     PowerKeyStatus = RegisterPowerKeyNotify ((EFI_DEVICE_PATH_PROTOCOL *)&KeypadDevicePath);
     if (EFI_ERROR (PowerKeyStatus)) {
-      DEBUG ((EFI_D_ERROR, "%a: Power-key Boot Manager notify unavailable: %r\\n", __FUNCTION__, PowerKeyStatus));
+      DEBUG ((EFI_D_ERROR, "%a: Power-key Boot Manager notify unavailable: %r\n", __FUNCTION__, PowerKeyStatus));
     }
   }
 
