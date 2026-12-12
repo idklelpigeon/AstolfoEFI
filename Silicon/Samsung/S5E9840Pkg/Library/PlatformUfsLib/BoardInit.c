@@ -5,10 +5,6 @@
 
 #include <Protocol/EFIGpio.h>
 
-#define WARM_RESET                     (1U << 28)
-#define LITTLE_WDT_RESET               (1U << 24)
-#define EXYNOS9840_EDPCSR_DUMP_EN      (1U << 0)
-
 #define UFS_SCLK                       166000000UL
 #define CNT_VAL_1US_MASK               0x3FFU
 #define UFSHCI_VS_1US_TO_CNT_VAL       0x110CU
@@ -21,16 +17,11 @@
 #define EXYNOS9840_UNIPRO_BASE         (EXYNOS9840_UFS_BASE + 0x80000)
 
 #define EXYNOS9840_PMU_BASE            0x15860000
-#define EXYNOS9840_PMU_RST_STAT        (EXYNOS9840_PMU_BASE + 0x404)
-#define EXYNOS9840_PMU_SEQUENCER       (EXYNOS9840_PMU_BASE + 0x500)
 #define EXYNOS9840_PMU_UFS_PHY_CONTROL (EXYNOS9840_PMU_BASE + 0x724)
 
 #define EXYNOS9840_PERIC1_BASE         0x10730000
 #define EXYNOS9840_GPG1_BASE           (EXYNOS9840_PERIC1_BASE + 0x00C0)
 #define EXYNOS9840_GPG1_DAT            (EXYNOS9840_GPG1_BASE + 0x0004)
-
-#define EXYNOS9840_SYSREG_HSI1_BASE    0x13020000
-#define EXYNOS9840_SYSREG_HSI1_IOCOHERENCY (EXYNOS9840_SYSREG_HSI1_BASE + 0x700)
 
 STATIC EFI_GPIO_PROTOCOL *mGpioProtocol;
 
@@ -56,8 +47,6 @@ EFI_STATUS
 UfsBoardInit (struct UfsHost *Ufs)
 {
   UINT32 Register;
-  UINT32 rst_stat = MmioRead32(EXYNOS9840_PMU_RST_STAT);
-  UINT32 dfd_en = MmioRead32(EXYNOS9840_PMU_SEQUENCER);
   EFI_STATUS Status;
 
   Status = gBS->LocateProtocol (&gEfiGpioProtocolGuid, NULL, (VOID *)&mGpioProtocol);
@@ -97,8 +86,9 @@ UfsBoardInit (struct UfsHost *Ufs)
   UfsSetUniProClk (Ufs);
 
   /*
-   * S-Boot already initialized UFS and configured GPF2[0] (RST_N) and
-   * GPF2[1] (REFCLK) in pinctrl_hsi1 before gating/locking HSI1 GPIO APB access.
+   * S-Boot already initialized UFS and configured GPF2[0] (RST_N),
+   * GPF2[1] (REFCLK), and SYSREG_HSI1 I/O coherency before locking
+   * HSI1 GPIO/SYSREG registers in TrustZone.
    */
 
   /* XBOOTLDO GPG1[0] */
@@ -106,14 +96,6 @@ UfsBoardInit (struct UfsHost *Ufs)
   if (EFI_ERROR (Status)) {
     DEBUG ((EFI_D_ERROR, "Failed to configure GPG1-0! Status = %r\n", Status));
     return Status;
-  }
-
-  /* IO coherency in SYSREG (skip if warm/wdt reset with DFD) */
-  if (!((rst_stat & (WARM_RESET | LITTLE_WDT_RESET)) && (dfd_en & EXYNOS9840_EDPCSR_DUMP_EN)))
-  {
-    Register = MmioRead32(EXYNOS9840_SYSREG_HSI1_IOCOHERENCY);
-    Register |= (BIT22 | BIT23);
-    MmioWrite32(EXYNOS9840_SYSREG_HSI1_IOCOHERENCY, Register);
   }
 
   return EFI_SUCCESS;
