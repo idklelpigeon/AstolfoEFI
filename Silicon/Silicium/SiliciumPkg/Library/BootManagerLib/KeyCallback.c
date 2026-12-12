@@ -15,9 +15,10 @@
 //
 // Global Variables
 //
-STATIC EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL *mSimpleInExProtocol  = NULL;
-STATIC VOID                              *mNotifyHandle        = NULL;
-STATIC BOOLEAN                            mEnterBootManager    = FALSE;
+STATIC EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL *mSimpleInExProtocol    = NULL;
+STATIC VOID                              *mVolumeUpNotifyHandle   = NULL;
+STATIC VOID                              *mVolumeDownNotifyHandle = NULL;
+STATIC BOOLEAN                            mEnterBootManager       = FALSE;
 
 EFI_STATUS
 EFIAPI
@@ -72,22 +73,31 @@ SetupKeypad (IN EFI_DEVICE_PATH_PROTOCOL *DevicePath)
   return EFI_SUCCESS;
 }
 
+STATIC
 EFI_STATUS
-RegisterKeyNotify ()
+RegisterKeyNotify (
+  IN UINT16 ScanCode,
+  OUT VOID **NotifyHandle
+  )
 {
   EFI_STATUS   Status;
   EFI_KEY_DATA KeyData;
 
-  // Set Key Data
+  // Match the requested scan code without requiring modifier or toggle state.
   KeyData.KeyState.KeyToggleState = 0;
   KeyData.KeyState.KeyShiftState  = 0;
   KeyData.Key.UnicodeChar         = CHAR_NULL;
-  KeyData.Key.ScanCode            = SCAN_UP;
+  KeyData.Key.ScanCode            = ScanCode;
 
-  // Register Volume Up Key Notify
-  Status = mSimpleInExProtocol->RegisterKeyNotify (mSimpleInExProtocol, &KeyData, &KeyNotify, &mNotifyHandle);
+  Status = mSimpleInExProtocol->RegisterKeyNotify (
+                                  mSimpleInExProtocol,
+                                  &KeyData,
+                                  &KeyNotify,
+                                  NotifyHandle
+                                  );
   if (EFI_ERROR (Status)) {
-    DEBUG ((EFI_D_ERROR, "%a: Failed to Register Volume Up Key Notify! Status = %r\n", __FUNCTION__, Status));
+    DEBUG ((EFI_D_ERROR, "%a: Failed to Register Key Notify for scan code 0x%x! Status = %r\\n",
+      __FUNCTION__, ScanCode, Status));
     return Status;
   }
 
@@ -105,9 +115,18 @@ RegisterKeyCallback (IN EFI_DEVICE_PATH_PROTOCOL *DevicePath)
     return Status;
   }
 
-  // Register Key Notify
-  Status = RegisterKeyNotify ();
+  // Register Volume Up (short press) Key Notify.
+  Status = RegisterKeyNotify (SCAN_UP, &mVolumeUpNotifyHandle);
   if (EFI_ERROR (Status)) {
+    UnregisterKeyCallback ();
+    return Status;
+  }
+
+  // Register Volume Down (short press) Key Notify on the same ConIn handle.
+  Status = RegisterKeyNotify (SCAN_DOWN, &mVolumeDownNotifyHandle);
+  if (EFI_ERROR (Status)) {
+    // Roll back the Volume Up registration if Volume Down cannot be installed.
+    UnregisterKeyCallback ();
     return Status;
   }
 
@@ -119,15 +138,27 @@ UnregisterKeyCallback ()
 {
   EFI_STATUS Status;
 
-  // Verify STI Protocol Presense & Key Notify
-  if (mSimpleInExProtocol == NULL || mNotifyHandle == NULL) {
+  if (mSimpleInExProtocol == NULL) {
     return;
   }
 
-  // Unregister Volume Up Key Notify
-  Status = mSimpleInExProtocol->UnregisterKeyNotify (mSimpleInExProtocol, mNotifyHandle);
-  if (EFI_ERROR (Status)) {
-    DEBUG ((EFI_D_ERROR, "%a: Failed to Unregister Volume Up Key Notify! Status = %r\n", __FUNCTION__, Status));
+  // Unregister both notifications even if one operation fails.
+  if (mVolumeUpNotifyHandle != NULL) {
+    Status = mSimpleInExProtocol->UnregisterKeyNotify (mSimpleInExProtocol, mVolumeUpNotifyHandle);
+    if (EFI_ERROR (Status)) {
+      DEBUG ((EFI_D_ERROR, "%a: Failed to Unregister Volume Up Key Notify! Status = %r\\n", __FUNCTION__, Status));
+    } else {
+      mVolumeUpNotifyHandle = NULL;
+    }
+  }
+
+  if (mVolumeDownNotifyHandle != NULL) {
+    Status = mSimpleInExProtocol->UnregisterKeyNotify (mSimpleInExProtocol, mVolumeDownNotifyHandle);
+    if (EFI_ERROR (Status)) {
+      DEBUG ((EFI_D_ERROR, "%a: Failed to Unregister Volume Down Key Notify! Status = %r\\n", __FUNCTION__, Status));
+    } else {
+      mVolumeDownNotifyHandle = NULL;
+    }
   }
 }
 
