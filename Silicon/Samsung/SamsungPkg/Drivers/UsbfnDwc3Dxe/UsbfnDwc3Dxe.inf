@@ -39,4 +39,4 @@
   gUsbControllerInitGuid
 
 [Depex]
-  gEfiChipInfoProtocolGuid
+  TRUE

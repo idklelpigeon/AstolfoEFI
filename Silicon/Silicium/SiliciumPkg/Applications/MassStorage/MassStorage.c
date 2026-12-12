@@ -131,7 +131,12 @@ MassStorageStart ()
 
   while (TRUE) {
     // Handle USB Events
-    mUsbMsdProtocol->EventHandler (mUsbMsdProtocol);
+    Status = mUsbMsdProtocol->EventHandler (mUsbMsdProtocol);
+    if (EFI_ERROR (Status)) {
+      DEBUG ((EFI_D_ERROR, "%a: USB EventHandler failed! Status = %r\n", __FUNCTION__, Status));
+      mUsbMsdProtocol->StopDevice (mUsbMsdProtocol);
+      return Status;
+    }
 
     // Get current Keypress
     EFI_INPUT_KEY Key = GetPressedKey (FALSE);

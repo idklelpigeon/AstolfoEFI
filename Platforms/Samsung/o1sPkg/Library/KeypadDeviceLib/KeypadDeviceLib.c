@@ -209,30 +209,52 @@ BOOLEAN
 KeypadEnsureGpio (VOID)
 {
   EFI_STATUS           Status;
+  EFI_GPIO_PROTOCOL   *GpioProtocol = NULL;
   KEY_CONTEXT_PRIVATE *StaticContext;
 
   if (mGpioProtocol != NULL) {
     return TRUE;
   }
 
-  Status = gBS->LocateProtocol (&gEfiGpioProtocolGuid, NULL, (VOID *)&mGpioProtocol);
-  if (EFI_ERROR (Status) || mGpioProtocol == NULL) {
+  Status = gBS->LocateProtocol (&gEfiGpioProtocolGuid, NULL, (VOID **)&GpioProtocol);
+  if (EFI_ERROR (Status) || GpioProtocol == NULL) {
     return FALSE;
   }
 
-  // Volume Up Button (gpa0-3) -> switch CON from 0xF (EINT) to FUNCTION_INPUT (0)
+  // Volume Up Button (gpa0-3) -> enable pull-up and select FUNCTION_INPUT (0).
   StaticContext             = KeypadKeyCodeToKeyContext (115);
   StaticContext->BankNumber = 0;
   StaticContext->BankId     = BANK_ID_A;
   StaticContext->Pin        = 0x3;
-  mGpioProtocol->SetFunction (BANK_ID_A, 0, 0x3, FUNCTION_INPUT);
 
-  // Volume Down Button (gpa0-4) -> switch CON from 0xF (EINT) to FUNCTION_INPUT (0)
+  Status = GpioProtocol->SetPull (BANK_ID_A, 0, 0x3, PULL_UP);
+  if (EFI_ERROR (Status)) {
+    return FALSE;
+  }
+
+  Status = GpioProtocol->SetFunction (BANK_ID_A, 0, 0x3, FUNCTION_INPUT);
+  if (EFI_ERROR (Status)) {
+    return FALSE;
+  }
+
+  // Volume Down Button (gpa0-4) -> enable pull-up and select FUNCTION_INPUT (0).
   StaticContext             = KeypadKeyCodeToKeyContext (116);
   StaticContext->BankNumber = 0;
   StaticContext->BankId     = BANK_ID_A;
   StaticContext->Pin        = 0x4;
-  mGpioProtocol->SetFunction (BANK_ID_A, 0, 0x4, FUNCTION_INPUT);
+
+  Status = GpioProtocol->SetPull (BANK_ID_A, 0, 0x4, PULL_UP);
+  if (EFI_ERROR (Status)) {
+    return FALSE;
+  }
+
+  Status = GpioProtocol->SetFunction (BANK_ID_A, 0, 0x4, FUNCTION_INPUT);
+  if (EFI_ERROR (Status)) {
+    return FALSE;
+  }
+
+  // Cache the protocol only after both pins have been configured successfully.
+  mGpioProtocol = GpioProtocol;
 
   return TRUE;
 }
