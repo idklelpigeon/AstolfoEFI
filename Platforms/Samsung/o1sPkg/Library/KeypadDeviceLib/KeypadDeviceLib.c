@@ -256,7 +256,6 @@ KeypadDeviceReset (KEYPAD_DEVICE_PROTOCOL *This)
 
   for (Index = 0; Index < (sizeof (KeyList) / sizeof (KeyList[0])); Index++) {
     LibKeyInitializeKeyContext (&KeyList[Index]->EfiKeyContext);
-    KeypadInitializeKeyContextPrivate (KeyList[Index]);
   }
 
   LibKeyInitializeKeyContext (&KeyContextPower.EfiKeyContext);
@@ -275,7 +274,6 @@ KeypadDeviceGetKeys (
   UINT64                  Delta
   )
 {
-  UINT32 Gpa0Dat;
   UINT32 PowerDat;
 
   BOOLEAN    GpioState;
