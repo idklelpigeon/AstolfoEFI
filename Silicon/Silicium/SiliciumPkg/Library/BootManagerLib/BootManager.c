@@ -506,7 +506,7 @@ PlatformBootManagerPriorityBoot (IN OUT UINT16 **BootNext)
     return;
   }
 
-  ZeroMem (&LoadOption, sizeof (LoadOption));
+  LoadOption.Status = EFI_SUCCESS;
 
   // Prefer the shared Microsoft helper, then locate UiApp from its actual FV.
   Status = MsBootOptionsLibGetBootManagerMenu (&LoadOption, NULL);
