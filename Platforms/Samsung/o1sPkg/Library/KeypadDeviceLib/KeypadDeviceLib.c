@@ -7,7 +7,10 @@
 #include <Library/DebugLib.h>
 #include <Library/IoLib.h>
 
+#define EXYNOS9840_GPA0_DAT  0x15850004ULL
 #define EXYNOS9840_POWER_DAT 0x15850044ULL
+
+STATIC BOOLEAN mGpa0Configured = FALSE;
 
 typedef struct {
   KEY_CONTEXT EfiKeyContext;
@@ -16,10 +19,7 @@ typedef struct {
 UINTN gBitmapScanCodes[BITMAP_NUM_WORDS(0x18)]    = {0};
 UINTN gBitmapUnicodeChars[BITMAP_NUM_WORDS(0x7f)] = {0};
 
-EFI_KEY_DATA gKeyDataPowerDown      = {.Key = {.ScanCode = SCAN_RIGHT,}};
-EFI_KEY_DATA gKeyDataPowerUp        = {.Key = {.ScanCode = SCAN_LEFT,}};
-EFI_KEY_DATA gKeyDataPowerLongpress = {.Key = {.ScanCode = SCAN_ESC,}};
-EFI_KEY_DATA gKeyDataEnter          = {.Key = {.UnicodeChar = CHAR_CARRIAGE_RETURN,}};
+EFI_KEY_DATA gKeyDataEnter = {.Key = {.UnicodeChar = CHAR_CARRIAGE_RETURN,}};
 
 #define MS2NS(ms) (((UINT64)(ms)) * 1000000ULL)
 
@@ -116,19 +116,12 @@ LibKeyUpdateKeyStatus (
           Context->Time   = 0;
           Context->Repeat = TRUE;
         } else if (!Context->Longpress && Context->Time >= MS2NS(500)) {
-          // Long-press Power emits Enter (CHAR_CARRIAGE_RETURN) to select the highlighted option
-          if (Context->KeyData.Key.ScanCode == SCAN_DOWN) {
+          // Long-press Volume Down and Power both emit Enter.
+          if ((Context->KeyData.Key.ScanCode == SCAN_DOWN) ||
+              (Context->KeyData.Key.UnicodeChar == CHAR_CARRIAGE_RETURN)) {
             KeypadReturnApi->PushEfikeyBufTail (KeypadReturnApi, &gKeyDataEnter);
-          } else if (Context->KeyData.Key.UnicodeChar == CHAR_CARRIAGE_RETURN) {
-            if (KeyGetState (SCAN_DOWN, 0)) {
-              KeypadReturnApi->PushEfikeyBufTail (KeypadReturnApi, &gKeyDataPowerDown);
-            } else if (KeyGetState (SCAN_UP, 0)) {
-              KeypadReturnApi->PushEfikeyBufTail (KeypadReturnApi, &gKeyDataPowerUp);
-            } else {
-              KeypadReturnApi->PushEfikeyBufTail (KeypadReturnApi, &gKeyDataPowerLongpress);
-            }
           } else {
-            // Start Keyrepeat for Volume Up
+            // Start Keyrepeat for Volume Up unless Power is also pressed.
             if (!KeyGetState (0, CHAR_CARRIAGE_RETURN)) {
               KeypadReturnApi->PushEfikeyBufTail (KeypadReturnApi, &Context->KeyData);
               Context->Time   = 0;
@@ -168,15 +161,35 @@ LibKeyUpdateKeyStatus (
   }
 }
 
+STATIC KEY_CONTEXT_PRIVATE KeyContextVolumeUp;
+STATIC KEY_CONTEXT_PRIVATE KeyContextVolumeDown;
 STATIC KEY_CONTEXT_PRIVATE KeyContextPower;
 
-STATIC KEY_CONTEXT_PRIVATE *KeyList[] = { &KeyContextPower };
+STATIC KEY_CONTEXT_PRIVATE *KeyList[] = {
+  &KeyContextVolumeUp,
+  &KeyContextVolumeDown,
+  &KeyContextPower
+};
+
+STATIC
+VOID
+KeypadEnsureGpa0 (VOID)
+{
+  if (mGpa0Configured) {
+    return;
+  }
+
+  // Set GPA0[3:4] to GPIO input by clearing only their CON function fields.
+  // Preserve every other CON bit and leave all PUD registers untouched.
+  MmioAnd32 (0x15850000ULL, ~((0xFU << 12) | (0xFU << 16)));
+  mGpa0Configured = TRUE;
+}
 
 RETURN_STATUS
 EFIAPI
 KeypadDeviceConstructor ()
 {
-  // Sample the already-configured Power key line without changing GPIO CON/PUD.
+  KeypadEnsureGpa0 ();
   return RETURN_SUCCESS;
 }
 
@@ -184,8 +197,15 @@ EFI_STATUS
 EFIAPI
 KeypadDeviceReset (KEYPAD_DEVICE_PROTOCOL *This)
 {
-  LibKeyInitializeKeyContext (&KeyContextPower.EfiKeyContext);
-  KeyContextPower.EfiKeyContext.KeyData.Key.ScanCode = SCAN_DOWN;
+  UINTN Index;
+
+  for (Index = 0; Index < (sizeof (KeyList) / sizeof (KeyList[0])); Index++) {
+    LibKeyInitializeKeyContext (&KeyList[Index]->EfiKeyContext);
+  }
+
+  KeyContextVolumeUp.EfiKeyContext.KeyData.Key.ScanCode = SCAN_UP;
+  KeyContextVolumeDown.EfiKeyContext.KeyData.Key.ScanCode = SCAN_DOWN;
+  KeyContextPower.EfiKeyContext.KeyData.Key.UnicodeChar = CHAR_CARRIAGE_RETURN;
 
   return EFI_SUCCESS;
 }
@@ -198,19 +218,35 @@ KeypadDeviceGetKeys (
   UINT64                  Delta
   )
 {
-  UINT32  Dat;
-  BOOLEAN IsPressed;
-  UINTN   Index;
+  UINT32 Gpa0Dat;
+  UINT32 PowerDat;
 
-  Dat = MmioRead32 (EXYNOS9840_POWER_DAT);
-  if ((Dat != 0x00000000) && (Dat != 0xFFFFFFFF)) {
-    IsPressed = ((Dat & 0x1U) == 0);
+  KeypadEnsureGpa0 ();
 
-    for (Index = 0; Index < (sizeof(KeyList) / sizeof(KeyList[0])); Index++) {
-      KEY_CONTEXT_PRIVATE *Context = KeyList[Index];
+  Gpa0Dat = MmioRead32 (EXYNOS9840_GPA0_DAT);
+  if ((Gpa0Dat != 0x00000000) && (Gpa0Dat != 0xFFFFFFFF)) {
+    LibKeyUpdateKeyStatus (
+      &KeyContextVolumeUp.EfiKeyContext,
+      KeypadReturnApi,
+      ((Gpa0Dat & (1U << 3)) == 0),
+      Delta
+      );
+    LibKeyUpdateKeyStatus (
+      &KeyContextVolumeDown.EfiKeyContext,
+      KeypadReturnApi,
+      ((Gpa0Dat & (1U << 4)) == 0),
+      Delta
+      );
+  }
 
-      LibKeyUpdateKeyStatus (&Context->EfiKeyContext, KeypadReturnApi, IsPressed, Delta);
-    }
+  PowerDat = MmioRead32 (EXYNOS9840_POWER_DAT);
+  if ((PowerDat != 0x00000000) && (PowerDat != 0xFFFFFFFF)) {
+    LibKeyUpdateKeyStatus (
+      &KeyContextPower.EfiKeyContext,
+      KeypadReturnApi,
+      ((PowerDat & 0x1U) == 0),
+      Delta
+      );
   }
 
   return EFI_SUCCESS;
