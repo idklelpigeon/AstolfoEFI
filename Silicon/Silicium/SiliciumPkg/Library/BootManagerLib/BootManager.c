@@ -37,6 +37,10 @@
 STATIC UINTN XPos = 0;
 STATIC UINTN YPos = 0;
 
+STATIC BOOLEAN mForceBootManager = FALSE;
+STATIC BOOLEAN mGpa0RegistersLogged = FALSE;
+STATIC BOOLEAN mForceBootManagerStatusPrinted = FALSE;
+
 STATIC EFI_GUID mPlatformBootManagerProtocolGuid = {
   0xaa17add4, 0x756c, 0x460d, { 0x94, 0xb8, 0x43, 0x88, 0xd7, 0xfb, 0x3e, 0x24 }
 };
@@ -235,9 +239,21 @@ PlatformBootManagerAfterConsole ()
   EFI_STATUS                    Status          = EFI_SUCCESS;
   EFI_GRAPHICS_OUTPUT_PROTOCOL *GopProtocol     = NULL;
   VOID                         *UsbMsdInterface = NULL;
+  UINT32                        Gpa0Con;
+  UINT32                        Gpa0Dat;
+  UINT32                        Gpa0Pud;
 
   // Connect all controllers before probing USB function/MSD drivers or attempting boot options.
   EfiBootManagerConnectAll ();
+
+  // Capture the GPA0 pin configuration once to diagnose inactive Volume Up input.
+  if (!mGpa0RegistersLogged) {
+    Gpa0Con = MmioRead32 (0x14EC0000ULL);
+    Gpa0Dat = MmioRead32 (0x14EC0004ULL);
+    Gpa0Pud = MmioRead32 (0x14EC0008ULL);
+    DEBUG ((EFI_D_INFO, "GPA0 CON=0x%08x DAT=0x%08x PUD=0x%08x\n", Gpa0Con, Gpa0Dat, Gpa0Pud));
+    mGpa0RegistersLogged = TRUE;
+  }
 
   Status = gBS->LocateProtocol (&gEfiUsbMsdProtocolGuid, NULL, &UsbMsdInterface);
   DEBUG ((
@@ -314,8 +330,8 @@ PlatformBootManagerPriorityBoot (IN OUT UINT16 **BootNext)
   // Unregister Key Callback
   UnregisterKeyCallback ();
 
-  // Get Boot Manager Flag (Volume Up)
-  BootManagerFlag = EnterBootManager ();
+  // Get Boot Manager Flag (Volume Up, Volume Down, or Power)
+  BootManagerFlag = (EnterBootManager () || mForceBootManager);
   if (BootManagerFlag == FALSE) {
     return;
   }
@@ -336,9 +352,53 @@ VOID
 EFIAPI
 PlatformBootManagerWaitCallback (IN UINT16 TimeoutRemain)
 {
+  EFI_STATUS                    Status;
+  EFI_INPUT_KEY                 Key;
   EFI_GRAPHICS_OUTPUT_BLT_PIXEL Color;
+  UINT32                        Gpa0Dat;
+  UINT32                        PowerDat;
 
-  // Verify Combo Message Position
+  // Drain queued console keystrokes so input is noticed during the splash countdown.
+  if (gST->ConIn != NULL) {
+    while (!EFI_ERROR (gST->ConIn->ReadKeyStroke (gST->ConIn, &Key))) {
+      if ((Key.ScanCode == SCAN_UP) ||
+          (Key.ScanCode == SCAN_DOWN) ||
+          (Key.UnicodeChar == CHAR_CARRIAGE_RETURN)) {
+        mForceBootManager = TRUE;
+      }
+    }
+  }
+
+  // Poll the verified active-low O1S key inputs directly.
+  Gpa0Dat = MmioRead32 (0x14EC0004ULL);
+  if ((Gpa0Dat != 0x00000000) && (Gpa0Dat != 0xFFFFFFFF)) {
+    if (((Gpa0Dat & (1U << 3)) == 0) || ((Gpa0Dat & (1U << 4)) == 0)) {
+      mForceBootManager = TRUE;
+    }
+  }
+
+  PowerDat = MmioRead32 (0x15850044ULL);
+  if ((PowerDat != 0x00000000) && (PowerDat != 0xFFFFFFFF)) {
+    if ((PowerDat & 0x1U) == 0) {
+      mForceBootManager = TRUE;
+    }
+  }
+
+  // Keep the selection visible as soon as a key latches Boot Manager.
+  if (mForceBootManager) {
+    Color.Red = Color.Green = Color.Blue = 0xFF;
+    if ((XPos != 0) || (YPos != 0)) {
+      AsciiPrintXY (XPos, YPos, &Color, NULL, "[Boot Manager Selected]");
+      mForceBootManagerStatusPrinted = TRUE;
+    } else if (!mForceBootManagerStatusPrinted) {
+      Print (L"[Boot Manager Selected]\n");
+      mForceBootManagerStatusPrinted = TRUE;
+    }
+
+    return;
+  }
+
+  // Verify Combo Message Position only after polling input.
   if (XPos == 0 && YPos == 0) {
     return;
   }
@@ -358,7 +418,6 @@ PlatformBootManagerWaitCallback (IN UINT16 TimeoutRemain)
     AsciiPrintXY (XPos, YPos, &Color, NULL, ComboMessage);
   }
 }
-
 VOID
 EFIAPI
 PlatformBootManagerUnableToBoot ()
