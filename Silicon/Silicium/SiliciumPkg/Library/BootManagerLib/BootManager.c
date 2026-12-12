@@ -51,6 +51,49 @@ STATIC EFI_GUID mPlatformBootManagerProtocolGuid = {
 STATIC CONST CHAR8 *ComboMessage = "[Volume Up] Boot Manager";
 
 STATIC
+BOOLEAN
+PollBootManagerTriggerKeys (
+  VOID
+  )
+{
+  EFI_INPUT_KEY  Key;
+  UINT32         Gpa0Dat;
+  UINT32         PowerDat;
+  BOOLEAN        Triggered;
+
+  Triggered = FALSE;
+
+  // Drain queued console keystrokes while remembering any Boot Manager trigger.
+  if (gST->ConIn != NULL) {
+    while (!EFI_ERROR (gST->ConIn->ReadKeyStroke (gST->ConIn, &Key))) {
+      if ((Key.ScanCode == SCAN_UP) ||
+          (Key.ScanCode == SCAN_DOWN) ||
+          (Key.UnicodeChar == CHAR_CARRIAGE_RETURN)) {
+        Triggered = TRUE;
+      }
+    }
+  }
+
+  // Poll active-low Volume Up and Volume Down inputs on GPA0.
+  Gpa0Dat = MmioRead32 (0x14EC0004ULL);
+  if ((Gpa0Dat != 0x00000000) && (Gpa0Dat != 0xFFFFFFFF)) {
+    if (((Gpa0Dat & (1U << 3)) == 0) || ((Gpa0Dat & (1U << 4)) == 0)) {
+      Triggered = TRUE;
+    }
+  }
+
+  // Poll the active-low Power key input.
+  PowerDat = MmioRead32 (0x15850044ULL);
+  if ((PowerDat != 0x00000000) && (PowerDat != 0xFFFFFFFF)) {
+    if ((PowerDat & 0x1U) == 0) {
+      Triggered = TRUE;
+    }
+  }
+
+  return Triggered;
+}
+
+STATIC
 VOID
 RegisterFvShellBootOption (
   VOID
@@ -252,6 +295,7 @@ PlatformBootManagerAfterConsole ()
     Gpa0Dat = MmioRead32 (0x14EC0004ULL);
     Gpa0Pud = MmioRead32 (0x14EC0008ULL);
     DEBUG ((EFI_D_INFO, "GPA0 CON=0x%08x DAT=0x%08x PUD=0x%08x\n", Gpa0Con, Gpa0Dat, Gpa0Pud));
+    Print (L"GPA0 CON=0x%08x DAT=0x%08x PUD=0x%08x\n", Gpa0Con, Gpa0Dat, Gpa0Pud);
     mGpa0RegistersLogged = TRUE;
   }
 
@@ -327,6 +371,11 @@ PlatformBootManagerPriorityBoot (IN OUT UINT16 **BootNext)
   EFI_BOOT_MANAGER_LOAD_OPTION LoadOption;
   BOOLEAN                      BootManagerFlag;
 
+  // Poll queued console input and physical keys before unregistering the callback.
+  if (PollBootManagerTriggerKeys ()) {
+    mForceBootManager = TRUE;
+  }
+
   // Unregister Key Callback
   UnregisterKeyCallback ();
 
@@ -352,35 +401,10 @@ VOID
 EFIAPI
 PlatformBootManagerWaitCallback (IN UINT16 TimeoutRemain)
 {
-  EFI_INPUT_KEY                 Key;
   EFI_GRAPHICS_OUTPUT_BLT_PIXEL Color;
-  UINT32                        Gpa0Dat;
-  UINT32                        PowerDat;
 
-  // Drain queued console keystrokes so input is noticed during the splash countdown.
-  if (gST->ConIn != NULL) {
-    while (!EFI_ERROR (gST->ConIn->ReadKeyStroke (gST->ConIn, &Key))) {
-      if ((Key.ScanCode == SCAN_UP) ||
-          (Key.ScanCode == SCAN_DOWN) ||
-          (Key.UnicodeChar == CHAR_CARRIAGE_RETURN)) {
-        mForceBootManager = TRUE;
-      }
-    }
-  }
-
-  // Poll the verified active-low O1S key inputs directly.
-  Gpa0Dat = MmioRead32 (0x14EC0004ULL);
-  if ((Gpa0Dat != 0x00000000) && (Gpa0Dat != 0xFFFFFFFF)) {
-    if (((Gpa0Dat & (1U << 3)) == 0) || ((Gpa0Dat & (1U << 4)) == 0)) {
-      mForceBootManager = TRUE;
-    }
-  }
-
-  PowerDat = MmioRead32 (0x15850044ULL);
-  if ((PowerDat != 0x00000000) && (PowerDat != 0xFFFFFFFF)) {
-    if ((PowerDat & 0x1U) == 0) {
-      mForceBootManager = TRUE;
-    }
+  if (PollBootManagerTriggerKeys ()) {
+    mForceBootManager = TRUE;
   }
 
   // Keep the selection visible as soon as a key latches Boot Manager.
