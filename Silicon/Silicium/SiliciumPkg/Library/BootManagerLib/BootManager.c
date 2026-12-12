@@ -226,10 +226,9 @@ RegisterFvShellBootOption (
   UINTN                             HandleCount;
   UINTN                             Index;
   EFI_FIRMWARE_VOLUME2_PROTOCOL     *Fv;
-  EFI_FV_FILETYPE                   FileType;
-  EFI_FV_FILE_ATTRIBUTES            Attributes;
   UINT32                            AuthenticationStatus;
-  UINTN                             FileSize;
+  VOID                              *ImageBuffer;
+  UINTN                             ImageSize;
   MEDIA_FW_VOL_FILEPATH_DEVICE_PATH FileNode;
   EFI_DEVICE_PATH_PROTOCOL          *DevicePath;
 
@@ -254,65 +253,81 @@ RegisterFvShellBootOption (
       continue;
     }
 
-    FileSize = 0;
-    Status = Fv->ReadFile (
+    // Verify Shell.efi exists in this volume before constructing its path.
+    ImageBuffer          = NULL;
+    ImageSize            = 0;
+    AuthenticationStatus = 0;
+    Status = Fv->ReadSection (
                    Fv,
                    &gUefiShellFileGuid,
-                   NULL,
-                   &FileSize,
-                   &FileType,
-                   &Attributes,
+                   EFI_SECTION_PE32,
+                   0,
+                   &ImageBuffer,
+                   &ImageSize,
                    &AuthenticationStatus
                    );
-    if (!EFI_ERROR (Status)) {
-      EfiInitializeFwVolDevicepathNode (&FileNode, &gUefiShellFileGuid);
-      DevicePath = AppendDevicePathNode (
-                     DevicePathFromHandle (HandleBuffer[Index]),
-                     (EFI_DEVICE_PATH_PROTOCOL *)&FileNode
-                     );
-      if (DevicePath != NULL) {
-        Status = EfiBootManagerInitializeLoadOption (
-                   &NewOption,
-                   LoadOptionNumberUnassigned,
-                   LoadOptionTypeBoot,
-                   LOAD_OPTION_ACTIVE,
-                   L"UEFI Shell",
-                   DevicePath,
-                   NULL,
-                   0
-                   );
-        if (!EFI_ERROR (Status)) {
-          BootOptions = EfiBootManagerGetLoadOptions (&BootOptionCount, LoadOptionTypeBoot);
-          for (UINTN OptionIndex = 0; OptionIndex < BootOptionCount; OptionIndex++) {
-            if ((BootOptions[OptionIndex].Description != NULL) &&
-                (StrCmp (BootOptions[OptionIndex].Description, L"UEFI Shell") == 0)) {
-              Status = EfiBootManagerDeleteLoadOptionVariable (
-                         BootOptions[OptionIndex].OptionNumber,
-                         LoadOptionTypeBoot
-                         );
-              if (EFI_ERROR (Status)) {
-                DEBUG ((EFI_D_ERROR, "[o1s] Failed to move existing UEFI Shell entry: %r\n", Status));
-              }
-            }
-          }
-          EfiBootManagerFreeLoadOptions (BootOptions, BootOptionCount);
-
-          Status = EfiBootManagerAddLoadOptionVariable (&NewOption, 0);
-          if (EFI_ERROR (Status)) {
-            DEBUG ((EFI_D_ERROR, "[o1s] Failed to register UEFI Shell at BootOrder[0]: %r\n", Status));
-          }
-
-          EfiBootManagerFreeLoadOption (&NewOption);
-        }
-        FreePool (DevicePath);
+    if (EFI_ERROR (Status)) {
+      if (ImageBuffer != NULL) {
+        FreePool (ImageBuffer);
       }
-      break;
+
+      continue;
     }
+
+    if (ImageBuffer != NULL) {
+      FreePool (ImageBuffer);
+    }
+
+    EfiInitializeFwVolDevicepathNode (&FileNode, &gUefiShellFileGuid);
+    DevicePath = AppendDevicePathNode (
+                   DevicePathFromHandle (HandleBuffer[Index]),
+                   (EFI_DEVICE_PATH_PROTOCOL *)&FileNode
+                   );
+    if (DevicePath == NULL) {
+      continue;
+    }
+
+    Status = EfiBootManagerInitializeLoadOption (
+               &NewOption,
+               LoadOptionNumberUnassigned,
+               LoadOptionTypeBoot,
+               LOAD_OPTION_ACTIVE,
+               L"UEFI Shell",
+               DevicePath,
+               NULL,
+               0
+               );
+    FreePool (DevicePath);
+    if (EFI_ERROR (Status)) {
+      continue;
+    }
+
+    BootOptions = EfiBootManagerGetLoadOptions (&BootOptionCount, LoadOptionTypeBoot);
+    for (UINTN OptionIndex = 0; OptionIndex < BootOptionCount; OptionIndex++) {
+      if ((BootOptions[OptionIndex].Description != NULL) &&
+          (StrCmp (BootOptions[OptionIndex].Description, L"UEFI Shell") == 0)) {
+        Status = EfiBootManagerDeleteLoadOptionVariable (
+                   BootOptions[OptionIndex].OptionNumber,
+                   LoadOptionTypeBoot
+                   );
+        if (EFI_ERROR (Status)) {
+          DEBUG ((EFI_D_ERROR, "[o1s] Failed to move existing UEFI Shell entry: %r\n", Status));
+        }
+      }
+    }
+    EfiBootManagerFreeLoadOptions (BootOptions, BootOptionCount);
+
+    Status = EfiBootManagerAddLoadOptionVariable (&NewOption, 0);
+    if (EFI_ERROR (Status)) {
+      DEBUG ((EFI_D_ERROR, "[o1s] Failed to register UEFI Shell at BootOrder[0]: %r\n", Status));
+    }
+
+    EfiBootManagerFreeLoadOption (&NewOption);
+    break;
   }
 
   FreePool (HandleBuffer);
 }
-
 
 STATIC
 VOID
