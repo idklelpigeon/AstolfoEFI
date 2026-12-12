@@ -198,6 +198,20 @@ KeypadDeviceConstructor ()
   KeyContextVolumeUp.Pin   = 3;
   KeyContextVolumeDown.Pin = 4;
 
+  DEBUG ((EFI_D_ERROR,
+    "ALIVE DAT: [0x15850004]=0x%08x [0x15850024]=0x%08x [0x15850044]=0x%08x [0x15850064]=0x%08x [0x15850084]=0x%08x [0x158500A4]=0x%08x [0x158500C4]=0x%08x [0x158500E4]=0x%08x [0x15850104]=0x%08x\\n",
+    MmioRead32 (0x15850004),
+    MmioRead32 (0x15850024),
+    MmioRead32 (0x15850044),
+    MmioRead32 (0x15850064),
+    MmioRead32 (0x15850084),
+    MmioRead32 (0x158500A4),
+    MmioRead32 (0x158500C4),
+    MmioRead32 (0x158500E4),
+    MmioRead32 (0x15850104)
+    ));
+
+
   return RETURN_SUCCESS;
 }
 
