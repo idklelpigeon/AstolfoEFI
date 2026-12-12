@@ -47,10 +47,12 @@ STATIC EFI_GUID mMassStorageFileGuid = {
   0xFB14ECD8, 0x9432, 0x48B8, { 0xA6, 0x92, 0xAE, 0x4B, 0xC1, 0x9D, 0x56, 0x8B }
 };
 
+
 STATIC
 VOID
-SelectLargestTextMode (
-  VOID
+BootManagerErrorScreenAndHalt (
+  IN CONST CHAR16 *ErrorCode,
+  IN EFI_STATUS    Status
   )
 {
   EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *ConOut;
@@ -62,19 +64,21 @@ SelectLargestTextMode (
     return;
   }
 
-  ConOut    = gST->ConOut;
-  BestMode  = ConOut->Mode->Mode;
+  ConOut = gST->ConOut;
+  BestMode = ConOut->Mode->Mode;
   BestCells = 0;
 
   if (ConOut->QueryMode != NULL && ConOut->SetMode != NULL) {
     for (Mode = 0; Mode < ConOut->Mode->MaxMode; Mode++) {
-      UINTN Columns = 0;
-      UINTN Rows    = 0;
+      UINTN Columns;
+      UINTN Rows;
 
+      Columns = 0;
+      Rows = 0;
       if (!EFI_ERROR (ConOut->QueryMode (ConOut, Mode, &Columns, &Rows)) &&
           (Columns != 0) && (Rows != 0) && (Columns * Rows > BestCells)) {
         BestCells = Columns * Rows;
-        BestMode  = Mode;
+        BestMode = Mode;
       }
     }
 
@@ -82,70 +86,12 @@ SelectLargestTextMode (
       ConOut->SetMode (ConOut, BestMode);
     }
   }
-}
 
-STATIC
-VOID
-BootManagerErrorScreenAndHalt (
-  IN CONST CHAR16 *ErrorCode,
-  IN EFI_STATUS    Status
-  )
-{
-  SelectLargestTextMode ();
-  if (gST != NULL && gST->ConOut != NULL) {
-    gST->ConOut->ClearScreen (gST->ConOut);
-  }
+  ConOut->ClearScreen (ConOut);
   Print (L"ERR: %s %016lx\r\n", ErrorCode, (UINT64)Status);
 
   while (TRUE) {
     gBS->Stall (1000000);
-  }
-}
-
-STATIC
-VOID
-ShowLiveAliveGpioMonitor (
-  VOID
-  )
-{
-  EFI_INPUT_KEY Key;
-  UINT32        Baseline[9];
-  UINT32        Current[9];
-
-  if (gST == NULL || gST->ConOut == NULL) {
-    return;
-  }
-
-  SelectLargestTextMode ();
-
-  for (UINTN i = 0; i < 9; i++) {
-    Baseline[i] = MmioRead32 ((UINTN)(0x15850004ULL + (i * 0x20ULL)));
-  }
-
-  for (UINTN Tick = 0; Tick < 32; Tick++) {
-    gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
-    Print (L"=== o1s pinctrl_alive LIVE KEY SCAN (%02u/32) ===\r\n", (UINT32)(Tick + 1));
-    Print (L"Hold VOL_UP, VOL_DN, or POWER now:\r\n\r\n");
-
-    for (UINTN i = 0; i < 9; i++) {
-      UINT32 Addr = (UINT32)(0x15850004ULL + (i * 0x20ULL));
-      Current[i]  = MmioRead32 ((UINTN)Addr);
-      Print (
-        L"0x%08x: base=0x%08x cur=0x%08x diff=0x%08x\r\n",
-        Addr,
-        Baseline[i],
-        Current[i],
-        Baseline[i] ^ Current[i]
-        );
-    }
-
-    if (gST->ConIn != NULL && !EFI_ERROR (gST->ConIn->ReadKeyStroke (gST->ConIn, &Key))) {
-      Print (L"\r\nConIn Key: Scan=0x%04x Char=0x%04x\r\n", Key.ScanCode, Key.UnicodeChar);
-    } else {
-      Print (L"\r\nConIn Key: (none)                      \r\n");
-    }
-
-    gBS->Stall (250000);
   }
 }
 
@@ -478,9 +424,6 @@ PlatformBootManagerAfterConsole ()
   }
 
   FreePool (BlockIoHandles);
-
-  // Live 8-second diagnostic scan of pinctrl_alive DAT registers while pressing physical keys.
-  ShowLiveAliveGpioMonitor ();
 
   Status = gBS->LocateProtocol (&gEfiUsbMsdProtocolGuid, NULL, &UsbMsdInterface);
   DEBUG ((
