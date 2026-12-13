@@ -113,11 +113,6 @@ READ_LOCK_STATUS   = TRUE
   INF MdeModulePkg/Universal/DisplayEngineDxe/DisplayEngineDxe.inf
   INF MdeModulePkg/Application/UiApp/UiApp.inf
 
-  FILE FREEFORM = A71D4B52-8C36-4F09-BE25-6A90D3C7814E {
-    SECTION RAW = o1sPkg/startup.nsh
-    SECTION UI = "startup.nsh"
-  }
-
   !include SamsungPkg/Extra.fdf.inc
 
 [FV.FVMAIN_COMPACT]

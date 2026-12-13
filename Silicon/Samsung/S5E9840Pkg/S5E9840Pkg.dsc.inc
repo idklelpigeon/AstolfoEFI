@@ -84,7 +84,7 @@
   # UEFI Libraries
   #
   HwResetSystemLib|S5E9830Pkg/Library/ResetSystemLib/ResetSystemLib.inf
-  ResetSystemLib|S5E9830Pkg/Library/ResetSystemLib/ResetSystemLib.inf
+  ResetSystemLib|ArmPkg/Library/ArmPsciResetSystemLib/ArmPsciResetSystemLib.inf
 
   #
   # IO Libraries

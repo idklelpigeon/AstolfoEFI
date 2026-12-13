@@ -344,12 +344,11 @@ RegisterFvUiAppBootOption (
   // Locate UiApp in a firmware volume and build its FV-backed load option.
   Status = BuildBootManagerLoadOptionFromFv (&NewOption);
   if (EFI_ERROR (Status)) {
-    Print (L"BootManager (UiApp) failed: %r\n", Status);
-    gBS->Stall (5000000);
+    DEBUG ((EFI_D_ERROR, "[o1s] Failed to create UiApp boot option: %r\n", Status));
     return;
   }
 
-  // Remove any older UiApp entry so this one is always first in BootOrder.
+  // Remove any older UiApp entry so only one secondary UiApp option remains.
   BootOptions     = NULL;
   BootOptionCount = 0;
   BootOptions = EfiBootManagerGetLoadOptions (&BootOptionCount, LoadOptionTypeBoot);
@@ -368,12 +367,10 @@ RegisterFvUiAppBootOption (
 
   EfiBootManagerFreeLoadOptions (BootOptions, BootOptionCount);
 
-  // Insert UiApp at BootOrder[0]. Shell is registered immediately before
-  // this call, so it remains at BootOrder[1] as the fallback.
-  Status = EfiBootManagerAddLoadOptionVariable (&NewOption, 0);
+  // Shell is registered at BootOrder[0]; keep UiApp immediately after it.
+  Status = EfiBootManagerAddLoadOptionVariable (&NewOption, 1);
   if (EFI_ERROR (Status)) {
-    Print (L"BootManager (UiApp) failed: %r\n", Status);
-    gBS->Stall (5000000);
+    DEBUG ((EFI_D_ERROR, "[o1s] Failed to register secondary UiApp boot option: %r\n", Status));
   }
 
   EfiBootManagerFreeLoadOption (&NewOption);
@@ -538,13 +535,6 @@ PlatformBootManagerProcessBootCompletion (OUT EFI_BOOT_MANAGER_LOAD_OPTION *Boot
   }
 
   if (EFI_ERROR (BootOption->Status)) {
-    if ((BootOption->Description != NULL) &&
-        (StrCmp (BootOption->Description, L"Boot Manager") == 0)) {
-      Print (L"BootManager (UiApp) failed: %r\n", BootOption->Status);
-      gBS->Stall (5000000);
-      return;
-    }
-
     DEBUG ((
       EFI_D_ERROR,
       "[o1s] Boot option %s returned error %r; holding this screen for 2 seconds before the next boot option.\n",
@@ -577,21 +567,17 @@ PlatformBootManagerPriorityBoot (IN OUT UINT16 **BootNext)
     return;
   }
 
-  // Locate UiApp directly in the FV so the device path uses the volume that
-  // actually contains the application, rather than the currently loaded image.
+  // Launch UiApp only when an explicit Boot Manager trigger was received.
+  LoadOption.Status = EFI_SUCCESS;
   Status = BuildBootManagerLoadOptionFromFv (&LoadOption);
   if (EFI_ERROR (Status)) {
-    Print (L"BootManager (UiApp) failed: %r\n", Status);
-    gBS->Stall (5000000);
+    DEBUG ((EFI_D_ERROR, "[o1s] Failed to locate UiApp for key-triggered launch: %r\n", Status));
     return;
   }
 
-  // EfiBootManagerBoot is VOID; it records the application result in LoadOption.Status.
   EfiBootManagerBoot (&LoadOption);
-  Status = LoadOption.Status;
-  if (EFI_ERROR (Status)) {
-    Print (L"BootManager (UiApp) failed: %r\n", Status);
-    gBS->Stall (5000000);
+  if (EFI_ERROR (LoadOption.Status)) {
+    DEBUG ((EFI_D_ERROR, "[o1s] Key-triggered UiApp launch failed: %r\n", LoadOption.Status));
   }
 
   EfiBootManagerFreeLoadOption (&LoadOption);
