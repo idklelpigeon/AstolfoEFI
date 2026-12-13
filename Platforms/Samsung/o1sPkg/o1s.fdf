@@ -112,6 +112,7 @@ READ_LOCK_STATUS   = TRUE
   INF ShellPkg/Application/Shell/Shell.inf
   INF MdeModulePkg/Universal/DisplayEngineDxe/DisplayEngineDxe.inf
   INF MdeModulePkg/Application/UiApp/UiApp.inf
+  INF Platforms/Samsung/o1sPkg/Applications/LinuxLoader/LinuxLoader.inf
 
   !include SamsungPkg/Extra.fdf.inc
 

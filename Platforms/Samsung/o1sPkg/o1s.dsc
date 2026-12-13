@@ -86,6 +86,7 @@
   # Display Libraries
   #
   CustomizedDisplayLib|MdeModulePkg/Library/CustomizedDisplayLib/CustomizedDisplayLib.inf
+  PlatformBootOptionsLib|Platforms/Samsung/o1sPkg/Library/PlatformBootOptionsLib/PlatformBootOptionsLib.inf
 
 [Components]
   #
@@ -139,3 +140,5 @@
   # UiApp HII form rendering and firmware-volume filesystem support.
   MdeModulePkg/Universal/DisplayEngineDxe/DisplayEngineDxe.inf
   MdeModulePkg/Universal/FvSimpleFileSystemDxe/FvSimpleFileSystemDxe.inf
+
+  Platforms/Samsung/o1sPkg/Applications/LinuxLoader/LinuxLoader.inf
