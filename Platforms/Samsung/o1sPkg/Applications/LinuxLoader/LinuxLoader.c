@@ -341,7 +341,7 @@ PrepareAndBootKernel (
     return EFI_OUT_OF_RESOURCES;
   }
 
-  INT32 ExistingLen = 0;
+  INT32       ExistingLen  = 0;
   CONST CHAR8 *ExistingArgs = FdtGetProp (Fdt, Chosen, "bootargs", &ExistingLen);
 
   if (!ReplaceCmdline && ExistingArgs != NULL && ExistingLen > 0) {
@@ -416,45 +416,52 @@ PrepareAndBootKernel (
 }
 
 STATIC
-EFI_STATUS
-BootFromUfsAndroidPartitions (
-  VOID
+BOOLEAN
+IsValidAndroidV3BootImg (
+  IN VOID   *Buf,
+  IN UINTN  BufSize
   )
 {
-  EFI_STATUS  Status;
-  VOID        *BootPart  = NULL;
-  UINTN       BootPartSz = 0;
-  VOID        *VndrPart  = NULL;
-  UINTN       VndrPartSz = 0;
-
-  Print (L"[LinuxLoader] Reading UFS 'boot' and 'vendor_boot' partitions...\n");
-
-  Status = ReadGptPartition (L"boot", 64 * SIZE_1MB, &BootPart, &BootPartSz);
-  if (EFI_ERROR (Status)) {
-    Print (L"[LinuxLoader] Failed to read 'boot': %r\n", Status);
-    return Status;
+  if (Buf == NULL || BufSize < sizeof (BOOT_IMG_HDR_V3) + 4096) {
+    return FALSE;
   }
 
-  Status = ReadGptPartition (L"vendor_boot", 64 * SIZE_1MB, &VndrPart, &VndrPartSz);
-  if (EFI_ERROR (Status)) {
-    Print (L"[LinuxLoader] Failed to read 'vendor_boot': %r\n", Status);
-    return Status;
+  BOOT_IMG_HDR_V3 *Hdr = (BOOT_IMG_HDR_V3 *)Buf;
+  if (CompareMem (Hdr->Magic, ANDROID_BOOT_MAGIC, ANDROID_BOOT_MAGIC_SIZE) != 0 ||
+      Hdr->HeaderVersion < 3 ||
+      Hdr->KernelSize < 0x40 ||
+      (4096 + (UINTN)Hdr->KernelSize) > BufSize)
+  {
+    return FALSE;
   }
 
+  // Verify embedded kernel is an actual ARM64 Linux Image (not UEFI/BootShim)
+  VOID *KernelPtr = (UINT8 *)Buf + 4096;
+  return (*(UINT32 *)((UINT8 *)KernelPtr + 0x38) == ARM64_IMAGE_MAGIC);
+}
+
+STATIC
+EFI_STATUS
+BootFromAndroidBuffers (
+  IN VOID   *BootPart,
+  IN UINTN  BootPartSz,
+  IN VOID   *VndrPart,
+  IN UINTN  VndrPartSz
+  )
+{
   BOOT_IMG_HDR_V3    *BootHdr = (BOOT_IMG_HDR_V3 *)BootPart;
   VENDOR_BOOT_HDR_V3 *VndrHdr = (VENDOR_BOOT_HDR_V3 *)VndrPart;
 
-  if (CompareMem (BootHdr->Magic, ANDROID_BOOT_MAGIC, ANDROID_BOOT_MAGIC_SIZE) != 0 ||
-      BootHdr->HeaderVersion < 3)
-  {
-    Print (L"[LinuxLoader] Invalid boot header or version < 3\n");
+  if (!IsValidAndroidV3BootImg (BootPart, BootPartSz)) {
+    Print (L"[LinuxLoader] Invalid Android v3/v4 boot.img or non-ARM64 kernel\n");
     return EFI_UNSUPPORTED;
   }
 
-  if (CompareMem (VndrHdr->Magic, VENDOR_BOOT_MAGIC, VENDOR_BOOT_MAGIC_SIZE) != 0 ||
+  if (VndrPart == NULL || VndrPartSz < sizeof (VENDOR_BOOT_HDR_V3) ||
+      CompareMem (VndrHdr->Magic, VENDOR_BOOT_MAGIC, VENDOR_BOOT_MAGIC_SIZE) != 0 ||
       VndrHdr->HeaderVersion < 3)
   {
-    Print (L"[LinuxLoader] Invalid vendor_boot header or version < 3\n");
+    Print (L"[LinuxLoader] Invalid vendor_boot header\n");
     return EFI_UNSUPPORTED;
   }
 
@@ -517,26 +524,64 @@ LinuxLoaderMain (
   IN EFI_SYSTEM_TABLE  *SystemTable
   )
 {
-  VOID   *KernelBuf  = NULL;
-  UINTN  KernelSize  = 0;
-  VOID   *DtbBuf     = NULL;
-  UINTN  DtbSize     = 0;
-  VOID   *InitrdBuf  = NULL;
-  UINTN  InitrdSize  = 0;
-  VOID   *CmdBuf     = NULL;
-  UINTN  CmdSize     = 0;
+  EFI_STATUS  Status;
+  VOID        *KernelBuf  = NULL;
+  UINTN       KernelSize  = 0;
+  VOID        *DtbBuf     = NULL;
+  UINTN       DtbSize     = 0;
+  VOID        *InitrdBuf  = NULL;
+  UINTN       InitrdSize  = 0;
+  VOID        *CmdBuf     = NULL;
+  UINTN       CmdSize     = 0;
+  VOID        *BootPart   = NULL;
+  UINTN       BootPartSz  = 0;
+  VOID        *VndrPart   = NULL;
+  UINTN       VndrPartSz  = 0;
 
+  // 1. Check FAT32 / USB for unpacked \EFI\Linux\Image + o1s.dtb
   if (!EFI_ERROR (ReadFileFromAnyFs (L"\\EFI\\Linux\\Image", &KernelBuf, &KernelSize)) &&
       !EFI_ERROR (ReadFileFromAnyFs (L"\\EFI\\Linux\\o1s.dtb", &DtbBuf, &DtbSize)))
   {
     VOID *ValidDtb = FindValidFdt (DtbBuf, DtbSize);
     if (ValidDtb != NULL) {
-      Print (L"[LinuxLoader] Found FAT32 \\EFI\\Linux\\Image + o1s.dtb\n");
+      Print (L"[LinuxLoader] Booting unpacked FAT32 \\EFI\\Linux\\Image\n");
       ReadFileFromAnyFs (L"\\EFI\\Linux\\initrd.img", &InitrdBuf, &InitrdSize);
       ReadFileFromAnyFs (L"\\EFI\\Linux\\cmdline.txt", &CmdBuf, &CmdSize);
       return PrepareAndBootKernel (KernelBuf, KernelSize, ValidDtb, InitrdBuf, InitrdSize, (CONST CHAR8 *)CmdBuf, TRUE);
     }
   }
 
-  return BootFromUfsAndroidPartitions ();
+  // Locate vendor_boot (FAT32 override first, otherwise UFS 'vendor_boot' partition)
+  if (EFI_ERROR (ReadFileFromAnyFs (L"\\EFI\\Linux\\vendor_boot.img", &VndrPart, &VndrPartSz))) {
+    Status = ReadGptPartition (L"vendor_boot", 64 * SIZE_1MB, &VndrPart, &VndrPartSz);
+    if (EFI_ERROR (Status)) {
+      Print (L"[LinuxLoader] Failed to locate vendor_boot: %r\n", Status);
+      return Status;
+    }
+  }
+
+  // 2. Check FAT32 / USB for \EFI\Linux\boot.img
+  if (!EFI_ERROR (ReadFileFromAnyFs (L"\\EFI\\Linux\\boot.img", &BootPart, &BootPartSz))) {
+    Print (L"[LinuxLoader] Booting FAT32 \\EFI\\Linux\\boot.img + vendor_boot\n");
+    return BootFromAndroidBuffers (BootPart, BootPartSz, VndrPart, VndrPartSz);
+  }
+
+  // 3. Check alternate UFS partitions (never 'boot', since UEFI resides there)
+  CONST CHAR16 *AltPartitions[] = { L"linux", L"boot_a", L"recovery" };
+  for (UINTN i = 0; i < ARRAY_SIZE (AltPartitions); i++) {
+    BootPart   = NULL;
+    BootPartSz = 0;
+    if (!EFI_ERROR (ReadGptPartition (AltPartitions[i], 64 * SIZE_1MB, &BootPart, &BootPartSz))) {
+      if (IsValidAndroidV3BootImg (BootPart, BootPartSz)) {
+        Print (L"[LinuxLoader] Booting UFS '%s' + vendor_boot\n", AltPartitions[i]);
+        return BootFromAndroidBuffers (BootPart, BootPartSz, VndrPart, VndrPartSz);
+      }
+      FreePages (BootPart, EFI_SIZE_TO_PAGES (BootPartSz));
+    }
+  }
+
+  Print (L"[LinuxLoader] No Android/Linux boot image found!\n");
+  Print (L"  Place boot.img at \\EFI\\Linux\\boot.img on FAT32 USB,\n");
+  Print (L"  or flash your stock boot.img to the 'recovery' or 'linux' partition.\n");
+  return EFI_NOT_FOUND;
 }
