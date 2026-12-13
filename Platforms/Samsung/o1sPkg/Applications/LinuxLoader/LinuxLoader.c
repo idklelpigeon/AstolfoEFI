@@ -58,6 +58,36 @@ typedef struct {
 #pragma pack()
 
 STATIC
+VOID
+ConnectAllStorageControllers (
+  VOID
+  )
+{
+  EFI_STATUS  Status;
+  UINTN       HandleCount = 0;
+  EFI_HANDLE  *Handles    = NULL;
+
+  Status = gBS->LocateHandleBuffer (
+                  ByProtocol,
+                  &gEfiBlockIoProtocolGuid,
+                  NULL,
+                  &HandleCount,
+                  &Handles
+                  );
+  if (EFI_ERROR (Status)) {
+    Print (L"[LinuxLoader] No BlockIo handles found: %r\n", Status);
+    return;
+  }
+
+  Print (L"[LinuxLoader] Connecting %u BlockIo handles...\n", (UINT32)HandleCount);
+  for (UINTN i = 0; i < HandleCount; i++) {
+    gBS->ConnectController (Handles[i], NULL, NULL, TRUE);
+  }
+
+  FreePool (Handles);
+}
+
+STATIC
 EFI_STATUS
 ReadGptPartition (
   IN  CONST CHAR16  *PartName,
@@ -122,6 +152,41 @@ ReadGptPartition (
 
   FreePool (Handles);
   return EFI_NOT_FOUND;
+}
+
+STATIC
+VOID
+DumpAvailableGptPartitions (
+  VOID
+  )
+{
+  EFI_STATUS                   Status;
+  UINTN                        HandleCount = 0;
+  EFI_HANDLE                   *Handles    = NULL;
+  EFI_PARTITION_INFO_PROTOCOL  *PartInfo   = NULL;
+
+  Status = gBS->LocateHandleBuffer (
+                  ByProtocol,
+                  &gEfiPartitionInfoProtocolGuid,
+                  NULL,
+                  &HandleCount,
+                  &Handles
+                  );
+  if (EFI_ERROR (Status)) {
+    Print (L"[LinuxLoader] GPT PartitionInfo handles: 0 (%r)\n", Status);
+    return;
+  }
+
+  Print (L"[LinuxLoader] Found %u GPT partitions:\n ", (UINT32)HandleCount);
+  for (UINTN i = 0; i < HandleCount; i++) {
+    if (!EFI_ERROR (gBS->HandleProtocol (Handles[i], &gEfiPartitionInfoProtocolGuid, (VOID **)&PartInfo)) &&
+        PartInfo->Type == PARTITION_TYPE_GPT)
+    {
+      Print (L" %s", PartInfo->Info.Gpt.PartitionName);
+    }
+  }
+  Print (L"\n");
+  FreePool (Handles);
 }
 
 STATIC
@@ -435,7 +500,6 @@ IsValidAndroidV3BootImg (
     return FALSE;
   }
 
-  // Verify embedded kernel is an actual ARM64 Linux Image (not UEFI/BootShim)
   VOID *KernelPtr = (UINT8 *)Buf + 4096;
   return (*(UINT32 *)((UINT8 *)KernelPtr + 0x38) == ARM64_IMAGE_MAGIC);
 }
@@ -517,11 +581,10 @@ BootFromAndroidBuffers (
            );
 }
 
+STATIC
 EFI_STATUS
-EFIAPI
-LinuxLoaderMain (
-  IN EFI_HANDLE        ImageHandle,
-  IN EFI_SYSTEM_TABLE  *SystemTable
+RunLoader (
+  VOID
   )
 {
   EFI_STATUS  Status;
@@ -537,6 +600,9 @@ LinuxLoaderMain (
   UINTN       BootPartSz  = 0;
   VOID        *VndrPart   = NULL;
   UINTN       VndrPartSz  = 0;
+
+  ConnectAllStorageControllers ();
+  DumpAvailableGptPartitions ();
 
   // 1. Check FAT32 / USB for unpacked \EFI\Linux\Image + o1s.dtb
   if (!EFI_ERROR (ReadFileFromAnyFs (L"\\EFI\\Linux\\Image", &KernelBuf, &KernelSize)) &&
@@ -555,7 +621,7 @@ LinuxLoaderMain (
   if (EFI_ERROR (ReadFileFromAnyFs (L"\\EFI\\Linux\\vendor_boot.img", &VndrPart, &VndrPartSz))) {
     Status = ReadGptPartition (L"vendor_boot", 64 * SIZE_1MB, &VndrPart, &VndrPartSz);
     if (EFI_ERROR (Status)) {
-      Print (L"[LinuxLoader] Failed to locate vendor_boot: %r\n", Status);
+      Print (L"[LinuxLoader] Failed to locate 'vendor_boot': %r\n", Status);
       return Status;
     }
   }
@@ -576,12 +642,26 @@ LinuxLoaderMain (
         Print (L"[LinuxLoader] Booting UFS '%s' + vendor_boot\n", AltPartitions[i]);
         return BootFromAndroidBuffers (BootPart, BootPartSz, VndrPart, VndrPartSz);
       }
+      Print (L"[LinuxLoader] Partition '%s' does not contain an Android v3 ARM64 Image.\n", AltPartitions[i]);
       FreePages (BootPart, EFI_SIZE_TO_PAGES (BootPartSz));
     }
   }
 
-  Print (L"[LinuxLoader] No Android/Linux boot image found!\n");
-  Print (L"  Place boot.img at \\EFI\\Linux\\boot.img on FAT32 USB,\n");
-  Print (L"  or flash your stock boot.img to the 'recovery' or 'linux' partition.\n");
+  Print (L"[LinuxLoader] No valid boot.img found in FAT32 or recovery/linux/boot_a.\n");
   return EFI_NOT_FOUND;
+}
+
+EFI_STATUS
+EFIAPI
+LinuxLoaderMain (
+  IN EFI_HANDLE        ImageHandle,
+  IN EFI_SYSTEM_TABLE  *SystemTable
+  )
+{
+  EFI_STATUS Status = RunLoader ();
+  if (EFI_ERROR (Status)) {
+    Print (L"[LinuxLoader] Exiting with %r in 5 seconds...\n", Status);
+    gBS->Stall (5000000);
+  }
+  return Status;
 }
