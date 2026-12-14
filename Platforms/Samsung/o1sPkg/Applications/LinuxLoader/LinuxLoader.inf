@@ -26,6 +26,7 @@
   UefiLib
   BaseLib
   BaseMemoryLib
+  ArmLib
   CacheMaintenanceLib
   PcdLib
   MemoryAllocationLib
