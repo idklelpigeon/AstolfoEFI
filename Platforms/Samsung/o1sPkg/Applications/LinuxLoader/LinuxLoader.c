@@ -49,6 +49,29 @@
 #define O1S_LINUX_DTB_BASE                0x86000000ULL
 #define FDT_HEADER_SIZE                 40U
 #define DT_TABLE_MAGIC_BYTES            { 0xD7, 0xB7, 0xAB, 0x1E }
+#define DT_TABLE_HEADER_MIN_SIZE        32U
+#define DT_TABLE_ENTRY_MIN_SIZE         32U
+
+#pragma pack(1)
+typedef struct {
+  UINT32  Magic;
+  UINT32  TotalSize;
+  UINT32  HeaderSize;
+  UINT32  DtEntrySize;
+  UINT32  DtEntryCount;
+  UINT32  DtEntriesOffset;
+  UINT32  PageSize;
+  UINT32  Version;
+} ANDROID_DT_TABLE_HEADER;
+
+typedef struct {
+  UINT32  DtSize;
+  UINT32  DtOffset;
+  UINT32  Id;
+  UINT32  Rev;
+  UINT32  Custom[4];
+} ANDROID_DT_TABLE_ENTRY;
+#pragma pack()
 
 #pragma pack(1)
 typedef struct {
@@ -381,6 +404,371 @@ IsAndroidDtTable (
 
   return (Blob != NULL) && (BlobSize >= sizeof (DtTableMagic)) &&
          (CompareMem (Blob, DtTableMagic, sizeof (DtTableMagic)) == 0);
+}
+
+
+STATIC
+UINT32
+ReadBigEndian32 (
+  IN CONST VOID  *Buffer
+  )
+{
+  CONST UINT8 *Bytes = (CONST UINT8 *)Buffer;
+
+  return ((UINT32)Bytes[0] << 24) |
+         ((UINT32)Bytes[1] << 16) |
+         ((UINT32)Bytes[2] << 8)  |
+         (UINT32)Bytes[3];
+}
+
+STATIC
+BOOLEAN
+FdtStringListsHaveCommonItem (
+  IN VOID  *FirstFdt,
+  IN VOID  *SecondFdt,
+  IN CONST CHAR8 *PropertyName
+  )
+{
+  INT32 FirstSize;
+  INT32 SecondSize;
+  CONST UINT8 *First;
+  CONST UINT8 *Second;
+  UINTN FirstOffset;
+  UINTN SecondOffset;
+  UINTN FirstLength;
+  UINTN SecondLength;
+  UINTN Scan;
+
+  First = FdtGetProp (FirstFdt, 0, PropertyName, &FirstSize);
+  Second = FdtGetProp (SecondFdt, 0, PropertyName, &SecondSize);
+  if ((First == NULL) || (Second == NULL) || (FirstSize <= 0) || (SecondSize <= 0)) {
+    return FALSE;
+  }
+
+  for (FirstOffset = 0; FirstOffset < (UINTN)FirstSize; FirstOffset += FirstLength + 1) {
+    FirstLength = 0;
+    for (Scan = FirstOffset; Scan < (UINTN)FirstSize && First[Scan] != '\0'; Scan++) {
+      FirstLength++;
+    }
+    if ((Scan >= (UINTN)FirstSize) || (FirstLength == 0)) {
+      return FALSE;
+    }
+
+    for (SecondOffset = 0; SecondOffset < (UINTN)SecondSize; SecondOffset += SecondLength + 1) {
+      SecondLength = 0;
+      for (Scan = SecondOffset; Scan < (UINTN)SecondSize && Second[Scan] != '\0'; Scan++) {
+        SecondLength++;
+      }
+      if ((Scan >= (UINTN)SecondSize) || (SecondLength == 0)) {
+        return FALSE;
+      }
+
+      if ((FirstLength == SecondLength) &&
+          (CompareMem (First + FirstOffset, Second + SecondOffset, FirstLength) == 0))
+      {
+        return TRUE;
+      }
+    }
+  }
+
+  return FALSE;
+}
+
+STATIC
+INT32
+ScoreMatchingRootProperty (
+  IN VOID        *CandidateFdt,
+  IN VOID        *LiveFdt,
+  IN CONST CHAR8 *PropertyName,
+  IN INT32       MatchScore,
+  IN INT32       MismatchPenalty
+  )
+{
+  INT32 CandidateSize;
+  INT32 LiveSize;
+  CONST VOID *CandidateValue;
+  CONST VOID *LiveValue;
+
+  CandidateValue = FdtGetProp (CandidateFdt, 0, PropertyName, &CandidateSize);
+  LiveValue = FdtGetProp (LiveFdt, 0, PropertyName, &LiveSize);
+  if ((CandidateValue == NULL) || (LiveValue == NULL)) {
+    return 0;
+  }
+
+  if ((CandidateSize > 0) && (CandidateSize == LiveSize) &&
+      (CompareMem (CandidateValue, LiveValue, (UINTN)CandidateSize) == 0))
+  {
+    return MatchScore;
+  }
+
+  return -MismatchPenalty;
+}
+
+STATIC
+INT32
+ScoreTableIdentityAgainstLiveFdt (
+  IN VOID        *LiveFdt,
+  IN UINT32      EntryValue,
+  IN CONST CHAR8 *FirstProperty,
+  IN CONST CHAR8 *SecondProperty,
+  IN INT32       MatchScore,
+  IN INT32       MismatchPenalty
+  )
+{
+  INT32 PropertySize;
+  CONST UINT8 *Property;
+  BOOLEAN FoundProperty;
+  BOOLEAN Matched;
+
+  FoundProperty = FALSE;
+  Matched = FALSE;
+  Property = FdtGetProp (LiveFdt, 0, FirstProperty, &PropertySize);
+  if ((Property != NULL) && (PropertySize == sizeof (UINT32))) {
+    FoundProperty = TRUE;
+    Matched = (ReadBigEndian32 (Property) == EntryValue);
+  }
+
+  Property = FdtGetProp (LiveFdt, 0, SecondProperty, &PropertySize);
+  if ((Property != NULL) && (PropertySize == sizeof (UINT32))) {
+    FoundProperty = TRUE;
+    Matched = Matched || (ReadBigEndian32 (Property) == EntryValue);
+  }
+
+  if (!FoundProperty) {
+    return 0;
+  }
+
+  return Matched ? MatchScore : -MismatchPenalty;
+}
+
+STATIC
+INT32
+ScoreFdtAgainstLiveSbootFdt (
+  IN VOID    *CandidateFdt,
+  IN VOID    *LiveFdt,
+  IN UINT32  EntryId,
+  IN UINT32  EntryRev
+  )
+{
+  INT32 Score;
+  INT32 CandidateSize;
+  INT32 LiveSize;
+
+  Score = 0;
+  if (FdtStringListsHaveCommonItem (CandidateFdt, LiveFdt, "compatible")) {
+    Score += 1000;
+  } else if ((FdtGetProp (CandidateFdt, 0, "compatible", &CandidateSize) != NULL) &&
+             (FdtGetProp (LiveFdt, 0, "compatible", &LiveSize) != NULL))
+  {
+    Score -= 2000;
+  }
+
+  Score += ScoreMatchingRootProperty (CandidateFdt, LiveFdt, "model", 700, 1200);
+  Score += ScoreMatchingRootProperty (CandidateFdt, LiveFdt, "samsung,board_id", 2400, 4800);
+  Score += ScoreMatchingRootProperty (CandidateFdt, LiveFdt, "samsung,rev", 3200, 6400);
+  Score += ScoreMatchingRootProperty (CandidateFdt, LiveFdt, "id", 1600, 3200);
+  Score += ScoreMatchingRootProperty (CandidateFdt, LiveFdt, "rev", 2400, 4800);
+
+  Score += ScoreTableIdentityAgainstLiveFdt (
+             LiveFdt, EntryId, "id", "samsung,board_id", 1800, 3600);
+  Score += ScoreTableIdentityAgainstLiveFdt (
+             LiveFdt, EntryRev, "rev", "samsung,rev", 3000, 6000);
+
+  return Score;
+}
+
+STATIC
+EFI_STATUS
+SelectFdtFromAndroidDtTable (
+  IN  VOID    *DtTableBlob,
+  IN  UINTN   DtTableBlobSize,
+  IN  VOID    *LiveFdt,
+  OUT VOID    **SelectedFdt,
+  OUT UINTN   *SelectedFdtSize,
+  OUT UINT32  *SelectedIndex,
+  OUT CHAR8   *Diagnostic,
+  IN  UINTN   DiagnosticSize
+  )
+{
+  ANDROID_DT_TABLE_HEADER *Header;
+  ANDROID_DT_TABLE_ENTRY  *Entry;
+  UINT32                  TotalSize;
+  UINT32                  HeaderSize;
+  UINT32                  EntrySize;
+  UINT32                  EntryCount;
+  UINT32                  EntriesOffset;
+  UINT32                  TableVersion;
+  UINTN                   EntriesEnd;
+  UINT32                  Index;
+  UINT32                  DtSize;
+  UINT32                  DtOffset;
+  UINT32                  EntryId;
+  UINT32                  EntryRev;
+  UINT32                  Custom[4];
+  VOID                    *CandidateFdt;
+  VOID                    *BestFdt;
+  UINTN                   BestFdtSize;
+  UINT32                  BestIndex;
+  INT32                   Score;
+  INT32                   BestScore;
+  BOOLEAN                 BestTied;
+
+  if ((DtTableBlob == NULL) || (SelectedFdt == NULL) ||
+      (SelectedFdtSize == NULL) || (SelectedIndex == NULL) ||
+      (Diagnostic == NULL) || (DiagnosticSize == 0))
+  {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  *SelectedFdt = NULL;
+  *SelectedFdtSize = 0;
+  *SelectedIndex = MAX_UINT32;
+  Diagnostic[0] = '\0';
+
+  if (!IsAndroidDtTable (DtTableBlob, DtTableBlobSize) ||
+      (DtTableBlobSize < DT_TABLE_HEADER_MIN_SIZE))
+  {
+    AsciiSPrint (Diagnostic, DiagnosticSize, "not an Android DT_TABLE header");
+    return EFI_UNSUPPORTED;
+  }
+
+  Header = (ANDROID_DT_TABLE_HEADER *)DtTableBlob;
+  TotalSize = ReadBigEndian32 (&Header->TotalSize);
+  HeaderSize = ReadBigEndian32 (&Header->HeaderSize);
+  EntrySize = ReadBigEndian32 (&Header->DtEntrySize);
+  EntryCount = ReadBigEndian32 (&Header->DtEntryCount);
+  EntriesOffset = ReadBigEndian32 (&Header->DtEntriesOffset);
+  TableVersion = ReadBigEndian32 (&Header->Version);
+
+  if ((TotalSize < DT_TABLE_HEADER_MIN_SIZE) ||
+      (TotalSize > DtTableBlobSize) ||
+      (HeaderSize < DT_TABLE_HEADER_MIN_SIZE) ||
+      (HeaderSize > TotalSize) ||
+      (EntrySize < DT_TABLE_ENTRY_MIN_SIZE) ||
+      (EntryCount == 0) ||
+      (EntriesOffset < HeaderSize) ||
+      (EntriesOffset > TotalSize) ||
+      ((UINTN)EntryCount > ((UINTN)TotalSize - (UINTN)EntriesOffset) / (UINTN)EntrySize))
+  {
+    AsciiSPrint (
+      Diagnostic,
+      DiagnosticSize,
+      "DT_TABLE header bounds invalid: total=0x%x header=0x%x entry_size=0x%x count=%u entries=0x%x blob=0x%lx",
+      TotalSize, HeaderSize, EntrySize, EntryCount, EntriesOffset, (UINT64)DtTableBlobSize
+      );
+    Print (L"[LinuxLoader] %a\n", Diagnostic);
+    return EFI_COMPROMISED_DATA;
+  }
+
+  EntriesEnd = (UINTN)EntriesOffset + ((UINTN)EntryCount * (UINTN)EntrySize);
+  Print (L"[LinuxLoader] Android DT_TABLE: total=0x%x header=0x%x entry_size=0x%x count=%u entries_offset=0x%x entries_end=0x%lx page_size=0x%x version=%u\n",
+         TotalSize, HeaderSize, EntrySize, EntryCount, EntriesOffset,
+         (UINT64)EntriesEnd, ReadBigEndian32 (&Header->PageSize), TableVersion);
+  Print (L"[LinuxLoader] Android DT_TABLE entry scan (candidate offsets are relative to DT_TABLE start):\n");
+
+  BestFdt = NULL;
+  BestFdtSize = 0;
+  BestIndex = MAX_UINT32;
+  BestScore = 0;
+  BestTied = FALSE;
+
+  for (Index = 0; Index < EntryCount; Index++) {
+    UINT8 *EntryBytes;
+
+    EntryBytes = (UINT8 *)DtTableBlob + EntriesOffset + ((UINTN)Index * (UINTN)EntrySize);
+    Entry = (ANDROID_DT_TABLE_ENTRY *)EntryBytes;
+    DtSize = ReadBigEndian32 (&Entry->DtSize);
+    DtOffset = ReadBigEndian32 (&Entry->DtOffset);
+    EntryId = ReadBigEndian32 (&Entry->Id);
+    EntryRev = ReadBigEndian32 (&Entry->Rev);
+    for (UINTN CustomIndex = 0; CustomIndex < ARRAY_SIZE (Custom); CustomIndex++) {
+      Custom[CustomIndex] = ReadBigEndian32 (&Entry->Custom[CustomIndex]);
+    }
+
+    CandidateFdt = NULL;
+    if ((DtOffset >= EntriesEnd) &&
+        ((UINTN)DtOffset <= (UINTN)TotalSize) &&
+        ((UINTN)DtSize <= ((UINTN)TotalSize - (UINTN)DtOffset)) &&
+        (DtSize >= FDT_HEADER_SIZE))
+    {
+      CandidateFdt = ValidateFdtAtAddress ((UINT8 *)DtTableBlob + DtOffset, DtSize);
+    }
+
+    Print (L"[LinuxLoader] DT_TABLE[%u]: id=0x%08x rev=0x%08x dt_size=0x%x dt_offset=0x%x custom=[%08x,%08x,%08x,%08x] ",
+           Index, EntryId, EntryRev, DtSize, DtOffset,
+           Custom[0], Custom[1], Custom[2], Custom[3]);
+
+    if (CandidateFdt == NULL) {
+      Print (L"candidate=REJECTED (slice bounds, raw FDT magic, header, or totalsize check failed)\n");
+      continue;
+    }
+
+    if (EntryCount == 1) {
+      Score = 0;
+    } else if (LiveFdt == NULL) {
+      Score = 0;
+    } else {
+      Score = ScoreFdtAgainstLiveSbootFdt (CandidateFdt, LiveFdt, EntryId, EntryRev);
+    }
+
+    Print (L"candidate=VALID totalsize=0x%x match_score=%d%s\n",
+           (UINT32)FdtTotalSize (CandidateFdt),
+           Score,
+           (EntryCount == 1) ? L" (single-entry table)" :
+           ((LiveFdt == NULL) ? L" (no valid live S-Boot FDT)" : L""));
+
+    if (EntryCount == 1) {
+      BestFdt = CandidateFdt;
+      BestFdtSize = DtSize;
+      BestIndex = Index;
+      BestScore = Score;
+      continue;
+    }
+
+    if (Score > BestScore) {
+      BestFdt = CandidateFdt;
+      BestFdtSize = DtSize;
+      BestIndex = Index;
+      BestScore = Score;
+      BestTied = FALSE;
+    } else if ((Score > 0) && (Score == BestScore)) {
+      BestTied = TRUE;
+    }
+  }
+
+  if (BestFdt == NULL) {
+    AsciiSPrint (Diagnostic, DiagnosticSize,
+                 "DT_TABLE v%u: no valid FDT entry matched (count=%u; live S-Boot FDT %a)",
+                 TableVersion, EntryCount, (LiveFdt != NULL) ? "available" : "unavailable");
+    Print (L"[LinuxLoader] %a\n", Diagnostic);
+    return EFI_NOT_FOUND;
+  }
+
+  if ((EntryCount > 1) && ((BestScore <= 0) || BestTied)) {
+    AsciiSPrint (Diagnostic, DiagnosticSize,
+                 "DT_TABLE v%u: ambiguous/no board match across %u entries (best_score=%d tied=%u); refusing arbitrary revision",
+                 TableVersion, EntryCount, BestScore, BestTied ? 1U : 0U);
+    Print (L"[LinuxLoader] %a\n", Diagnostic);
+    return EFI_NOT_FOUND;
+  }
+
+  *SelectedFdt = BestFdt;
+  *SelectedFdtSize = BestFdtSize;
+  *SelectedIndex = BestIndex;
+  EntryBytes = (UINT8 *)DtTableBlob + EntriesOffset + ((UINTN)BestIndex * (UINTN)EntrySize);
+  Entry = (ANDROID_DT_TABLE_ENTRY *)EntryBytes;
+  AsciiSPrint (
+    Diagnostic,
+    DiagnosticSize,
+    "DT_TABLE v%u selected entry %u/%u id=0x%08x rev=0x%08x dt_size=0x%x score=%d",
+    TableVersion, BestIndex, EntryCount,
+    ReadBigEndian32 (&Entry->Id), ReadBigEndian32 (&Entry->Rev),
+    (UINT32)BestFdtSize, BestScore
+    );
+  Print (L"[LinuxLoader] DT_TABLE SELECTED: index=%u/%u score=%d slice_size=0x%lx FDT totalsize=0x%x\n",
+         BestIndex, EntryCount, BestScore, (UINT64)BestFdtSize, (UINT32)FdtTotalSize (BestFdt));
+  Print (L"[LinuxLoader] %a\n", Diagnostic);
+  return EFI_SUCCESS;
 }
 
 STATIC
@@ -1268,6 +1656,7 @@ PrepareAndBootKernel (
   IN VOID         *KernelBuf,
   IN UINTN        KernelSize,
   IN VOID         *RawFdt,
+  IN UINTN        RawFdtAvailableSize,
   IN VOID         *InitrdBuf,
   IN UINTN        InitrdSize,
   IN CONST CHAR8  *ExtraCmdline,
@@ -1305,7 +1694,11 @@ PrepareAndBootKernel (
   }
 
   RawFdtSize = FdtTotalSize (RawFdt);
-  if ((RawFdtSize < FDT_HEADER_SIZE) || (RawFdtSize > (0x00200000U - FDT_EXTRA_SPACE))) {
+  if ((RawFdtAvailableSize < FDT_HEADER_SIZE) ||
+      (RawFdtSize < FDT_HEADER_SIZE) ||
+      (RawFdtSize > RawFdtAvailableSize) ||
+      (RawFdtSize > (0x00200000U - FDT_EXTRA_SPACE)))
+  {
     Print (L"[LinuxLoader] DTB size is invalid or exceeds the 2MiB ARM64 limit: 0x%x\n", (UINT32)RawFdtSize);
     return EFI_BAD_BUFFER_SIZE;
   }
@@ -1387,6 +1780,8 @@ PrepareAndBootKernel (
   }
   ZeroMem (Fdt, FdtBufferSize);
 
+  Print (L"[LinuxLoader] Copying selected raw FDT slice: available_dt_size=0x%lx meaningful_totalsize=0x%x destination=0x%lx\n",
+         (UINT64)RawFdtAvailableSize, (UINT32)RawFdtSize, (UINT64)(UINTN)Fdt);
   if (FdtOpenInto (RawFdt, Fdt, (INT32)NewFdtSize) != 0) {
     Print (L"[LinuxLoader] FdtOpenInto failed.\n");
     return EFI_INVALID_PARAMETER;
@@ -1721,8 +2116,11 @@ BootFromAndroidBuffers (
   VOID  *BootRdPtr = (UINT8 *)BootPart + BootRdOffset;
   VOID  *VndrRdPtr = (UINT8 *)VndrPart + VndrRdOffset;
   VOID        *RawDtbPtr = NULL;
+  UINTN       RawDtbAvailableSize = 0;
   VOID        *LiveDtbPtr = (VOID *)(UINTN)SBOOT_LIVE_DTB_ADDR;
+  VOID        *ValidLiveDtbPtr = NULL;
   CONST CHAR8 *DtbSource = NULL;
+  UINT32      SelectedDtTableIndex = MAX_UINT32;
 
   // Android vendor_boot v3/v4 places the DTB after the page-rounded header
   // and page-rounded vendor-ramdisk section. dtb_addr is a physical load
@@ -1735,10 +2133,25 @@ BootFromAndroidBuffers (
                  "v%u DTB rejected: dtb_size=0 (dtb_addr=0x%lx)",
                  VndrHdr->HeaderVersion, VndrHdr->DtbAddr);
   } else if (IsAndroidDtTable ((UINT8 *)VndrPart + DtbOffset, VndrHdr->DtbSize)) {
-    AsciiSPrint (VendorDtbDiagnostic, sizeof (VendorDtbDiagnostic),
-                 "v%u DTB rejected at file+0x%lx: DT_TABLE container, dtb_size=0x%x (not a raw FDT)",
-                 VndrHdr->HeaderVersion, (UINT64)DtbOffset, VndrHdr->DtbSize);
-    Print (L"[LinuxLoader] %a\n", VendorDtbDiagnostic);
+    EFI_STATUS DtTableStatus;
+
+    ValidLiveDtbPtr = FindValidFdt (LiveDtbPtr, SBOOT_LIVE_DTB_MAX);
+    DtTableStatus = SelectFdtFromAndroidDtTable (
+                      (UINT8 *)VndrPart + DtbOffset,
+                      VndrHdr->DtbSize,
+                      ValidLiveDtbPtr,
+                      &RawDtbPtr,
+                      &RawDtbAvailableSize,
+                      &SelectedDtTableIndex,
+                      VendorDtbDiagnostic,
+                      sizeof (VendorDtbDiagnostic)
+                      );
+    if (EFI_ERROR (DtTableStatus)) {
+      RawDtbPtr = NULL;
+      RawDtbAvailableSize = 0;
+      Print (L"[LinuxLoader] vendor_boot DT_TABLE selection failed: %a (%r)\n",
+             VendorDtbDiagnostic, DtTableStatus);
+    }
   } else {
     RawDtbPtr = FindValidFdt ((UINT8 *)VndrPart + DtbOffset, VndrHdr->DtbSize);
     if (RawDtbPtr == NULL) {
@@ -1751,20 +2164,29 @@ BootFromAndroidBuffers (
                    GetFdtRejectionReason ((UINT8 *)VndrPart + DtbOffset, VndrHdr->DtbSize));
       Print (L"[LinuxLoader] %a\n", VendorDtbDiagnostic);
     } else {
+      RawDtbAvailableSize = VndrHdr->DtbSize -
+                            (UINTN)((UINT8 *)RawDtbPtr - ((UINT8 *)VndrPart + DtbOffset));
       AsciiSPrint (VendorDtbDiagnostic, sizeof (VendorDtbDiagnostic),
-                   "v%u DTB accepted: file+0x%lx size=0x%x load=0x%lx FDT totalsize=0x%x",
+                   "v%u raw DTB accepted: file+0x%lx available=0x%lx load=0x%lx FDT totalsize=0x%x",
                    VndrHdr->HeaderVersion,
                    (UINT64)DtbOffset,
-                   VndrHdr->DtbSize,
+                   (UINT64)RawDtbAvailableSize,
                    VndrHdr->DtbAddr,
                    (UINT32)FdtTotalSize (RawDtbPtr));
     }
   }
 
   if (RawDtbPtr != NULL) {
-    DtbSource = "vendor_boot";
-    Print (L"[LinuxLoader] Selected vendor_boot DTB: magic=0xd00dfeed totalsize=0x%x available=0x%x\n",
-           (UINT32)FdtTotalSize (RawDtbPtr), VndrHdr->DtbSize);
+    if (IsAndroidDtTable ((UINT8 *)VndrPart + DtbOffset, VndrHdr->DtbSize)) {
+      DtbSource = "vendor_boot DT_TABLE";
+      Print (L"[LinuxLoader] Selected vendor_boot DTB: source=%a table_index=%u magic=0xd00dfeed totalsize=0x%x slice_size=0x%lx\n",
+             DtbSource, SelectedDtTableIndex,
+             (UINT32)FdtTotalSize (RawDtbPtr), (UINT64)RawDtbAvailableSize);
+    } else {
+      DtbSource = "vendor_boot";
+      Print (L"[LinuxLoader] Selected vendor_boot raw DTB: totalsize=0x%x slice_size=0x%lx\n",
+             (UINT32)FdtTotalSize (RawDtbPtr), (UINT64)RawDtbAvailableSize);
+    }
   } else {
     if (VendorDtbDiagnostic[0] == '\0') {
       AsciiSPrint (VendorDtbDiagnostic, sizeof (VendorDtbDiagnostic),
@@ -1879,6 +2301,7 @@ BootFromAndroidBuffers (
            KernelPtr,
            BootHdr->KernelSize,
            RawDtbPtr,
+           RawDtbAvailableSize,
            CombinedRd,
            TotalRdSize,
            ExtraCmdline,
@@ -1925,6 +2348,7 @@ RunLoader (
                KernelBuf,
                KernelSize,
                ValidDtb,
+               DtbSize - (UINTN)((UINT8 *)ValidDtb - (UINT8 *)DtbBuf),
                InitrdBuf,
                InitrdSize,
                (CONST CHAR8 *)CmdBuf,
