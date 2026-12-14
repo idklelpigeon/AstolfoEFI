@@ -2251,7 +2251,9 @@ BootFromAndroidBuffers (
   IN VOID   *BootPart,
   IN UINTN  BootPartSz,
   IN VOID   *VndrPart,
-  IN UINTN  VndrPartSz
+  IN UINTN  VndrPartSz,
+  IN VOID   *DtboPart,
+  IN UINTN  DtboPartSz
   )
 {
   EFI_STATUS         Status;
@@ -2362,6 +2364,12 @@ BootFromAndroidBuffers (
   VOID        *ValidLiveDtbPtr = NULL;
   CONST CHAR8 *DtbSource = NULL;
   UINT32      SelectedDtTableIndex = MAX_UINT32;
+  VOID        *SelectedDtbo = NULL;
+  UINTN       SelectedDtboSize = 0;
+  UINT32      SelectedDtboIndex = MAX_UINT32;
+  CHAR8       DtboDiagnostic[384];
+
+  ZeroMem (DtboDiagnostic, sizeof (DtboDiagnostic));
 
   // Android vendor_boot v3/v4 places the DTB after the page-rounded header
   // and page-rounded vendor-ramdisk section. dtb_addr is a physical load
@@ -2378,6 +2386,7 @@ BootFromAndroidBuffers (
 
     ValidLiveDtbPtr = FindValidFdt (LiveDtbPtr, SBOOT_LIVE_DTB_MAX);
     DtTableStatus = SelectFdtFromAndroidDtTable (
+                      "vendor_boot",
                       (UINT8 *)VndrPart + DtbOffset,
                       VndrHdr->DtbSize,
                       ValidLiveDtbPtr,
@@ -2436,6 +2445,8 @@ BootFromAndroidBuffers (
     }
     RawDtbPtr = FindValidFdt (LiveDtbPtr, SBOOT_LIVE_DTB_MAX);
     if (RawDtbPtr != NULL) {
+      RawDtbAvailableSize = FdtTotalSize (RawDtbPtr);
+      ValidLiveDtbPtr = RawDtbPtr;
       DtbSource = "S-Boot";
       Print (L"[LinuxLoader] vendor_boot DTB rejected (%a); using S-Boot live FDT at 0x%lx totalsize=0x%x\n",
              VendorDtbDiagnostic, SBOOT_LIVE_DTB_ADDR, (UINT32)FdtTotalSize (RawDtbPtr));
@@ -2445,6 +2456,62 @@ BootFromAndroidBuffers (
   if (RawDtbPtr == NULL) {
     Print (L"[LinuxLoader] No valid FDT in vendor_boot or S-Boot live FDT.\n");
     return EFI_NOT_FOUND;
+  }
+
+  // The live S-Boot tree is already the reference result after applying the
+  // device-specific overlays. Use it to score DTBO entries and as a safe
+  // fallback if no unique matching overlay can be selected.
+  if ((DtbSource != NULL) && (AsciiStrCmp (DtbSource, "S-Boot") != 0)) {
+    EFI_STATUS DtboStatus;
+
+    if (ValidLiveDtbPtr == NULL) {
+      ValidLiveDtbPtr = FindValidFdt (LiveDtbPtr, SBOOT_LIVE_DTB_MAX);
+    }
+
+    if ((DtboPart == NULL) || (DtboPartSz < DT_TABLE_HEADER_MIN_SIZE)) {
+      AsciiSPrint (DtboDiagnostic, sizeof (DtboDiagnostic),
+                   "dtbo partition unavailable; cannot overlay vendor_boot base DTB");
+      DtboStatus = EFI_NOT_FOUND;
+    } else if (!IsAndroidDtTable (DtboPart, DtboPartSz)) {
+      AsciiSPrint (DtboDiagnostic, sizeof (DtboDiagnostic),
+                   "dtbo partition does not start with Android DT_TABLE magic");
+      DtboStatus = EFI_UNSUPPORTED;
+    } else {
+      Print (L"[LinuxLoader] Parsing dtbo partition DT_TABLE (partition_bytes=0x%lx).\n",
+             (UINT64)DtboPartSz);
+      DtboStatus = SelectFdtFromAndroidDtTable (
+                     "dtbo",
+                     DtboPart,
+                     DtboPartSz,
+                     ValidLiveDtbPtr,
+                     &SelectedDtbo,
+                     &SelectedDtboSize,
+                     &SelectedDtboIndex,
+                     DtboDiagnostic,
+                     sizeof (DtboDiagnostic)
+                     );
+    }
+
+    if (!EFI_ERROR (DtboStatus) && (SelectedDtbo != NULL)) {
+      Print (L"[LinuxLoader] Selected o1s DTBO index=%u slice_size=0x%lx; selected id/rev are in the DT_TABLE SELECTED line above.\n",
+             SelectedDtboIndex, (UINT64)SelectedDtboSize);
+    } else {
+      Print (L"[LinuxLoader] DTBO selection unavailable (%a, %r).\n",
+             DtboDiagnostic, DtboStatus);
+      if (ValidLiveDtbPtr == NULL) {
+        Print (L"[LinuxLoader] Refusing to boot the incomplete base DTB without a selected DTBO or S-Boot live FDT.\n");
+        return EFI_NOT_FOUND;
+      }
+
+      RawDtbPtr = ValidLiveDtbPtr;
+      RawDtbAvailableSize = FdtTotalSize (RawDtbPtr);
+      DtbSource = "S-Boot (DTBO selection fallback)";
+      SelectedDtbo = NULL;
+      SelectedDtboSize = 0;
+    }
+  } else {
+    AsciiSPrint (DtboDiagnostic, sizeof (DtboDiagnostic),
+                 "already using S-Boot live FDT; its overlays are already applied");
   }
 
   if ((UINTN)VndrHdr->VendorRamdiskSize > MAX_UINTN - (UINTN)BootHdr->RamdiskSize) {
@@ -2543,12 +2610,16 @@ BootFromAndroidBuffers (
            BootHdr->KernelSize,
            RawDtbPtr,
            RawDtbAvailableSize,
+           SelectedDtbo,
+           SelectedDtboSize,
+           ValidLiveDtbPtr,
            CombinedRd,
            TotalRdSize,
            ExtraCmdline,
            FALSE,
            DtbSource,
-           VendorDtbDiagnostic
+           VendorDtbDiagnostic,
+           DtboDiagnostic
            );
 }
 
@@ -2571,6 +2642,8 @@ RunLoader (
   UINTN       BootPartSz  = 0;
   VOID        *VndrPart   = NULL;
   UINTN       VndrPartSz  = 0;
+  VOID        *DtboPart   = NULL;
+  UINTN       DtboPartSz  = 0;
 
   ConnectAllStorageControllers ();
   DumpAvailableGptPartitions ();
@@ -2590,12 +2663,16 @@ RunLoader (
                KernelSize,
                ValidDtb,
                DtbSize - (UINTN)((UINT8 *)ValidDtb - (UINT8 *)DtbBuf),
+               NULL,
+               0,
+               NULL,
                InitrdBuf,
                InitrdSize,
                (CONST CHAR8 *)CmdBuf,
                TRUE,
                "FAT32 o1s.dtb",
-               "vendor_boot not used for unpacked FAT32 boot"
+               "vendor_boot not used for unpacked FAT32 boot",
+               "dtbo not used for unpacked FAT32 boot"
                );
     }
   }
@@ -2609,10 +2686,20 @@ RunLoader (
     }
   }
 
+  Status = ReadGptPartition (L"dtbo", 64 * SIZE_1MB, &DtboPart, &DtboPartSz);
+  if (EFI_ERROR (Status)) {
+    DtboPart = NULL;
+    DtboPartSz = 0;
+    Print (L"[LinuxLoader] dtbo GPT partition unavailable: %r; S-Boot live FDT remains the safe fallback.\n",
+           Status);
+  } else {
+    Print (L"[LinuxLoader] Read dtbo GPT partition: 0x%lx bytes.\n", (UINT64)DtboPartSz);
+  }
+
   // 2. Check FAT32 / USB for \EFI\Linux\boot.img
   if (!EFI_ERROR (ReadFileFromAnyFs (L"\\EFI\\Linux\\boot.img", &BootPart, &BootPartSz))) {
     Print (L"[LinuxLoader] Booting FAT32 \\EFI\\Linux\\boot.img + vendor_boot\n");
-    return BootFromAndroidBuffers (ImageHandle, BootPart, BootPartSz, VndrPart, VndrPartSz);
+    return BootFromAndroidBuffers (ImageHandle, BootPart, BootPartSz, VndrPart, VndrPartSz, DtboPart, DtboPartSz);
   }
 
   // 3. Check alternate UFS partitions (never 'boot', since UEFI resides there)
@@ -2623,7 +2710,7 @@ RunLoader (
     if (!EFI_ERROR (ReadGptPartition (AltPartitions[i], 64 * SIZE_1MB, &BootPart, &BootPartSz))) {
       if (IsValidAndroidV3BootImg (BootPart, BootPartSz)) {
         Print (L"[LinuxLoader] Booting UFS '%s' + vendor_boot\n", AltPartitions[i]);
-        return BootFromAndroidBuffers (ImageHandle, BootPart, BootPartSz, VndrPart, VndrPartSz);
+        return BootFromAndroidBuffers (ImageHandle, BootPart, BootPartSz, VndrPart, VndrPartSz, DtboPart, DtboPartSz);
       }
       Print (L"[LinuxLoader] Partition '%s' does not contain an Android v3 ARM64 Image.\n", AltPartitions[i]);
       FreePages (BootPart, EFI_SIZE_TO_PAGES (BootPartSz));
