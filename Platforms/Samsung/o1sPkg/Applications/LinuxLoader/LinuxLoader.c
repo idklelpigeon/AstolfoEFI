@@ -1970,6 +1970,8 @@ PrepareAndBootKernel (
   VOID        *PlacedInitrdBuf = NULL;
   UINTN       RawFdtSize;
   UINTN       OverlayFdtSize = 0;
+  UINTN       OverlaySliceSize = 0;
+  VOID        *OverlayScratch = NULL;
   UINTN       NewFdtSize;
   UINTN       FdtBufferSize;
   UINTN       LiveFdtSize = 0;
@@ -2141,7 +2143,25 @@ PrepareAndBootKernel (
 
     Print (L"[LinuxLoader] Applying selected DTBO: slice=0x%lx overlay_totalsize=0x%x working_capacity=0x%lx.\n",
            (UINT64)DtbOverlayAvailableSize, (UINT32)OverlayFdtSize, (UINT64)NewFdtSize);
-    OverlayStatus = FdtOverlayApply (Fdt, DtbOverlay);
+    OverlaySliceSize = DtbOverlayAvailableSize;
+    OverlayScratch = AllocatePool (EfiBootServicesData, OverlaySliceSize);
+    if (OverlayScratch == NULL) {
+      Print (L"[LinuxLoader] Could not allocate 0x%lx-byte DTBO scratch buffer.\n",
+             (UINT64)OverlaySliceSize);
+      return EFI_OUT_OF_RESOURCES;
+    }
+    if (((UINTN)OverlayScratch & 7U) != 0) {
+      Print (L"[LinuxLoader] DTBO scratch buffer is not 8-byte aligned: 0x%lx.\n",
+             (UINT64)(UINTN)OverlayScratch);
+      FreePool (OverlayScratch);
+      OverlayScratch = NULL;
+      return EFI_INVALID_PARAMETER;
+    }
+    CopyMem (OverlayScratch, DtbOverlay, OverlaySliceSize);
+    OverlayStatus = FdtOverlayApply (Fdt, OverlayScratch);
+    Print (L"[linuxloader] fdt_overlay_apply ret=%d\n", OverlayStatus);
+    FreePool (OverlayScratch);
+    OverlayScratch = NULL;
     if (OverlayStatus == 0) {
       OverlayApplied = TRUE;
       AsciiSPrint (EffectiveDtboDiagnostic, sizeof (EffectiveDtboDiagnostic),
@@ -2360,6 +2380,7 @@ PrepareAndBootKernel (
     WriteBackInvalidateDataCacheRange ((VOID *)(UINTN)FrameBufferBase, FrameBufferSize);
   }
 
+  Print (L"[linuxloader] checkpoint: before ExitBootServices\\n");
   Status = ExitBootServicesWithRetry (ImageHandle);
   if (EFI_ERROR (Status)) {
     Print (L"[LinuxLoader] ExitBootServices failed: %r\n", Status);
@@ -2376,6 +2397,8 @@ PrepareAndBootKernel (
     WriteBackInvalidateDataCacheRange ((VOID *)(UINTN)FrameBufferBase, FrameBufferSize);
   }
 
+  Print (L"[linuxloader] checkpoint: jumping to Linux kernel entry=0x%lx\\n",
+         (UINT64)(UINTN)KernelImage);
   Arm64LinuxBoot (
     KernelImage,
     Fdt,
