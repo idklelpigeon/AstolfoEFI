@@ -5,8 +5,9 @@
 
 #include <AsmMacroLib.h>
 
-// Set to 1 only for a one-off handoff checkpoint on o1s.
-#define LINUX_BOOT_DEBUG_FRAMEBUFFER 0
+// Enabled for the next o1s diagnostic boot. Framebuffer mode/base are passed
+// from the exact SimpleFbDxe memory-map and PCD configuration.
+#define LINUX_BOOT_DEBUG_FRAMEBUFFER 1
 
 ASM_FUNC (Arm64MaskInterrupts)
   msr   daifset, #0xf
@@ -14,10 +15,15 @@ ASM_FUNC (Arm64MaskInterrupts)
   isb
   ret
 
-// x0 = physical kernel Image entry (base + text_offset); x1 = physical DTB address.
+// x0 = kernel Image entry; x1 = DTB; x2 = framebuffer base;
+// x3 = width; x4 = height; x5 = bits-per-pixel.
 ASM_FUNC (Arm64LinuxBoot)
   mov   x9, x0
   mov   x0, x1
+  mov   x10, x2
+  mov   x11, x3
+  mov   x12, x4
+  mov   x13, x5
   mov   x1, xzr
   mov   x2, xzr
   mov   x3, xzr
@@ -26,7 +32,7 @@ ASM_FUNC (Arm64LinuxBoot)
   dsb   sy
   isb
 
-  // LinuxLoader cleaned image_size, the full initrd, and the DTB allocation.
+  // LinuxLoader cleans image_size, initrd, DTB, and framebuffer cache lines.
   ic    iallu
   dsb   sy
   isb
@@ -64,25 +70,32 @@ ASM_FUNC (Arm64LinuxBoot)
   isb
 
 .Lhandoff:
-  // Register-only sequence from here to BR: no SP accesses and no calls.
-  mov   x4, x9
-
+  // x0=DTB, x1-x3=0 and x9=kernel entry stay untouched.
+  // The o1s display buffer is reserved DRAM marked WRITE_THROUGH in the map.
+  // With SCTLR.M=0 and SCTLR.C=0 these are direct physical, uncached stores.
 #if LINUX_BOOT_DEBUG_FRAMEBUFFER
-  // o1s MemoryMapLib reserves 0xFA000000..0xFA9FFFFF for the display.
-  // 1080x2400 = 0x279000 pixels / 0x9E3400 bytes; opaque green is 0xFF00FF00.
-  movz  x10, #0xFA00, lsl #16
-  movz  w11, #0xFF00
-  movk  w11, #0xFF00, lsl #16
-  movz  x12, #0x9000
-  movk  x12, #0x27, lsl #16
+  cbz   x10, .Lskip_framebuffer
+  cmp   x13, #32
+  b.ne  .Lskip_framebuffer
+  cbz   x11, .Lskip_framebuffer
+
+  // Full-width 64-row bright green bar: 0xFF00FF00 (BGRA8888).
+  mov   x14, #64
+  cmp   x12, x14
+  csel  x12, x12, x14, lo
+  cbz   x12, .Lskip_framebuffer
+  mul   x11, x11, x12
+  movz  w14, #0xFF00
+  movk  w14, #0xFF00, lsl #16
 .Lpaint_framebuffer:
-  str   w11, [x10], #4
-  subs  x12, x12, #1
+  str   w14, [x10], #4
+  subs  x11, x11, #1
   b.ne  .Lpaint_framebuffer
   dsb   sy
+.Lskip_framebuffer:
 #endif
 
-  br    x4
+  br    x9
 
 .Lhalt:
   wfe

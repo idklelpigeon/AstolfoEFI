@@ -17,6 +17,7 @@
   MdeModulePkg/MdeModulePkg.dec
   EmbeddedPkg/EmbeddedPkg.dec
   ArmPkg/ArmPkg.dec
+  SiliciumPkg/SiliciumPkg.dec
 
 [LibraryClasses]
   UefiApplicationEntryPoint
@@ -32,9 +33,13 @@
   PrintLib
   FdtLib
   FileHandleLib
+  MemoryMapHelperLib
 
 [FixedPcd]
   gArmTokenSpaceGuid.PcdSystemMemoryBase
+  gSiliciumPkgTokenSpaceGuid.PcdFrameBufferWidth
+  gSiliciumPkgTokenSpaceGuid.PcdFrameBufferHeight
+  gSiliciumPkgTokenSpaceGuid.PcdFrameBufferColorDepth
 
 [Protocols]
   gEfiBlockIoProtocolGuid

@@ -10,6 +10,8 @@
 #include <Library/PrintLib.h>
 #include <Library/FdtLib.h>
 #include <Library/FileHandleLib.h>
+#include <Library/MemoryMapHelperLib.h>
+#include <Library/MemoryMapLib.h>
 
 #include <Protocol/BlockIo.h>
 #include <Protocol/PartitionInfo.h>
@@ -33,6 +35,8 @@
 #define BOOTCONFIG_MAGIC_SIZE          12U
 #define BOOTCONFIG_TRAILER_SIZE        20U
 #define ARM64_PHYSICAL_ADDRESS_LIMIT   0x0001000000000000ULL
+#define FDT_HEADER_SIZE                 40U
+#define DT_TABLE_MAGIC_BYTES            { 0xD7, 0xB7, 0xAB, 0x1E }
 
 #pragma pack(1)
 typedef struct {
@@ -85,7 +89,14 @@ typedef struct {
 } ARM64_IMAGE_HEADER;
 
 VOID EFIAPI Arm64MaskInterrupts (VOID);
-VOID EFIAPI Arm64LinuxBoot (IN VOID *KernelEntry, IN VOID *DeviceTree);
+VOID EFIAPI Arm64LinuxBoot (
+  IN VOID                 *KernelEntry,
+  IN VOID                 *DeviceTree,
+  IN EFI_PHYSICAL_ADDRESS FrameBufferBase,
+  IN UINT32               FrameBufferWidth,
+  IN UINT32               FrameBufferHeight,
+  IN UINT32               FrameBufferBpp
+  );
 
 STATIC
 VOID
@@ -302,29 +313,62 @@ ReadFileFromAnyFs (
 
 STATIC
 VOID *
+ValidateFdtAtAddress (
+  IN VOID   *Blob,
+  IN UINTN  BlobSize
+  )
+{
+  STATIC CONST UINT8 FdtMagic[4] = { 0xD0, 0x0D, 0xFE, 0xED };
+  UINTN TotalSize;
+
+  if ((Blob == NULL) || (BlobSize < FDT_HEADER_SIZE) ||
+      (CompareMem (Blob, FdtMagic, sizeof (FdtMagic)) != 0) ||
+      (FdtCheckHeader (Blob) != 0))
+  {
+    return NULL;
+  }
+
+  TotalSize = FdtTotalSize (Blob);
+  if ((TotalSize < FDT_HEADER_SIZE) || (TotalSize > BlobSize)) {
+    return NULL;
+  }
+
+  return Blob;
+}
+
+STATIC
+VOID *
 FindValidFdt (
   IN  VOID   *Blob,
   IN  UINTN  BlobSize
   )
 {
-  if (Blob == NULL || BlobSize < 40) {
-    return NULL;
-  }
+  VOID *OffsetBlob;
 
-  if ((FdtCheckHeader (Blob) == 0) && (FdtTotalSize (Blob) <= BlobSize)) {
+  if (ValidateFdtAtAddress (Blob, BlobSize) != NULL) {
     return Blob;
   }
 
-  if (BlobSize > SAMSUNG_DT_HEADER_SIZE + 40) {
-    VOID *OffsetBlob = (UINT8 *)Blob + SAMSUNG_DT_HEADER_SIZE;
-    if ((FdtCheckHeader (OffsetBlob) == 0) &&
-        (FdtTotalSize (OffsetBlob) <= BlobSize - SAMSUNG_DT_HEADER_SIZE))
-    {
-      return OffsetBlob;
-    }
+  // Samsung DTB images can have a 64-byte wrapper before the FDT.
+  if ((Blob != NULL) && (BlobSize > SAMSUNG_DT_HEADER_SIZE)) {
+    OffsetBlob = (UINT8 *)Blob + SAMSUNG_DT_HEADER_SIZE;
+    return ValidateFdtAtAddress (OffsetBlob, BlobSize - SAMSUNG_DT_HEADER_SIZE);
   }
 
   return NULL;
+}
+
+STATIC
+BOOLEAN
+IsAndroidDtTable (
+  IN CONST VOID  *Blob,
+  IN UINTN       BlobSize
+  )
+{
+  STATIC CONST UINT8 DtTableMagic[4] = DT_TABLE_MAGIC_BYTES;
+
+  return (Blob != NULL) && (BlobSize >= sizeof (DtTableMagic)) &&
+         (CompareMem (Blob, DtTableMagic, sizeof (DtTableMagic)) == 0);
 }
 
 STATIC
@@ -852,6 +896,59 @@ ExitBootServicesWithRetry (
 
 STATIC
 EFI_STATUS
+GetDebugFramebuffer (
+  OUT EFI_PHYSICAL_ADDRESS  *BaseAddress,
+  OUT UINT32                *Width,
+  OUT UINT32                *Height,
+  OUT UINT32                *BitsPerPixel,
+  OUT UINTN                 *BufferSize
+  )
+{
+  EFI_STATUS                   Status;
+  EFI_MEMORY_REGION_DESCRIPTOR Region;
+  CHAR8                        DisplayRegionName[] = "Display Reserved";
+  CHAR8                        AlternateRegionName[] = "Display_Reserved";
+  UINT64                       RequiredBytes;
+
+  if ((BaseAddress == NULL) || (Width == NULL) || (Height == NULL) ||
+      (BitsPerPixel == NULL) || (BufferSize == NULL))
+  {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  ZeroMem (&Region, sizeof (Region));
+  Status = LocateMemoryRegionByName (DisplayRegionName, &Region);
+  if (EFI_ERROR (Status)) {
+    Status = LocateMemoryRegionByName (AlternateRegionName, &Region);
+  }
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  *Width        = FixedPcdGet32 (PcdFrameBufferWidth);
+  *Height       = FixedPcdGet32 (PcdFrameBufferHeight);
+  *BitsPerPixel = FixedPcdGet8 (PcdFrameBufferColorDepth);
+
+  if ((*Width == 0) || (*Height == 0) || (*BitsPerPixel != 32) ||
+      (Region.Address == 0) || (Region.Length == 0) ||
+      (Region.MemoryType != EfiReservedMemoryType) ||
+      (Region.ArmAttributes != WRITE_THROUGH))
+  {
+    return EFI_UNSUPPORTED;
+  }
+
+  RequiredBytes = (UINT64)*Width * (UINT64)*Height * (*BitsPerPixel / 8U);
+  if ((RequiredBytes > MAX_UINTN) || (RequiredBytes > Region.Length)) {
+    return EFI_BAD_BUFFER_SIZE;
+  }
+
+  *BaseAddress = Region.Address;
+  *BufferSize  = (UINTN)RequiredBytes;
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
 PrepareAndBootKernel (
   IN EFI_HANDLE   ImageHandle,
   IN VOID         *KernelBuf,
@@ -860,7 +957,8 @@ PrepareAndBootKernel (
   IN VOID         *InitrdBuf,
   IN UINTN        InitrdSize,
   IN CONST CHAR8  *ExtraCmdline,
-  IN BOOLEAN      ReplaceCmdline
+  IN BOOLEAN      ReplaceCmdline,
+  IN CONST CHAR8  *DtbSource
   )
 {
   EFI_STATUS  Status;
@@ -874,6 +972,14 @@ PrepareAndBootKernel (
   UINTN       FdtBufferSize;
   VOID        *Fdt;
   INTN        Chosen;
+  UINT64      InitrdStart = 0;
+  UINT64      InitrdEnd = 0;
+  UINT64      CurrentEl;
+  EFI_PHYSICAL_ADDRESS FrameBufferBase = 0;
+  UINT32      FrameBufferWidth = 0;
+  UINT32      FrameBufferHeight = 0;
+  UINT32      FrameBufferBpp = 0;
+  UINTN       FrameBufferSize = 0;
 
   Status = AllocateLinuxKernelImage (
              KernelBuf,
@@ -961,7 +1067,7 @@ PrepareAndBootKernel (
   }
 
   if ((InitrdBuf != NULL) && (InitrdSize > 0)) {
-    UINT64 InitrdStart, InitrdEnd, ExpectedValue;
+    UINT64 ExpectedValue;
     INT32 PropertySize;
     CONST VOID *Property;
 
@@ -1015,10 +1121,48 @@ PrepareAndBootKernel (
   Print (L"[LinuxLoader] Raw ARM64 handoff: kernel=0x%lx dtb=0x%lx\n",
          (UINT64)(UINTN)KernelImage, (UINT64)(UINTN)Fdt);
 
+  Status = GetDebugFramebuffer (
+              &FrameBufferBase,
+              &FrameBufferWidth,
+              &FrameBufferHeight,
+              &FrameBufferBpp,
+              &FrameBufferSize
+              );
+  if (EFI_ERROR (Status)) {
+    Print (L"[LinuxLoader] Debug framebuffer unavailable: %r\n", Status);
+    FrameBufferBase = 0;
+    FrameBufferWidth = 0;
+    FrameBufferHeight = 0;
+    FrameBufferBpp = 0;
+    FrameBufferSize = 0;
+  } else {
+    Print (L"[LinuxLoader] SimpleFbDxe framebuffer: base=0x%lx size=0x%lx mode=%ux%u bpp=%u\n",
+           FrameBufferBase, (UINT64)FrameBufferSize,
+           FrameBufferWidth, FrameBufferHeight, FrameBufferBpp);
+  }
+
   Status = gBS->InstallConfigurationTable (&gFdtTableGuid, Fdt);
   if (EFI_ERROR (Status)) {
     Print (L"[LinuxLoader] InstallConfigurationTable(FDT) failed: %r\n", Status);
     return Status;
+  }
+
+  __asm__ volatile ("mrs %0, CurrentEL" : "=r" (CurrentEl));
+  Print (L"\n[LinuxLoader] PRE-JUMP HANDOFF SUMMARY\n");
+  Print (L"  DTB source : %a\n", (DtbSource != NULL) ? DtbSource : "unknown");
+  Print (L"  Exception  : %a (CurrentEL=0x%lx)\n",
+         (CurrentEl == 0x8) ? "EL2" : ((CurrentEl == 0x4) ? "EL1" : "unknown"),
+         CurrentEl);
+  Print (L"  KernelEntry: 0x%lx\n", (UINT64)(UINTN)KernelImage);
+  Print (L"  DtbAddr    : 0x%lx (totalsize=0x%x)\n",
+         (UINT64)(UINTN)Fdt, (UINT32)FdtTotalSize (Fdt));
+  Print (L"  InitrdStart: 0x%lx\n", InitrdStart);
+  Print (L"  InitrdEnd  : 0x%lx\n", InitrdEnd);
+  Print (L"[LinuxLoader] Holding summary for 1.5 seconds before ExitBootServices...\n");
+  gBS->Stall (1500000);
+
+  if ((FrameBufferBase != 0) && (FrameBufferSize > 0)) {
+    WriteBackInvalidateDataCacheRange ((VOID *)(UINTN)FrameBufferBase, FrameBufferSize);
   }
 
   Status = ExitBootServicesWithRetry (ImageHandle);
@@ -1033,8 +1177,18 @@ PrepareAndBootKernel (
     WriteBackInvalidateDataCacheRange (InitrdBuf, InitrdSize);
   }
   WriteBackInvalidateDataCacheRange (Fdt, FdtBufferSize);
+  if ((FrameBufferBase != 0) && (FrameBufferSize > 0)) {
+    WriteBackInvalidateDataCacheRange ((VOID *)(UINTN)FrameBufferBase, FrameBufferSize);
+  }
 
-  Arm64LinuxBoot (KernelImage, Fdt);
+  Arm64LinuxBoot (
+    KernelImage,
+    Fdt,
+    FrameBufferBase,
+    FrameBufferWidth,
+    FrameBufferHeight,
+    FrameBufferBpp
+    );
   CpuDeadLoop ();
   return EFI_DEVICE_ERROR;
 }
@@ -1165,21 +1319,36 @@ BootFromAndroidBuffers (
   VOID  *KernelPtr = (UINT8 *)BootPart + KernelOffset;
   VOID  *BootRdPtr = (UINT8 *)BootPart + BootRdOffset;
   VOID  *VndrRdPtr = (UINT8 *)VndrPart + VndrRdOffset;
-  VOID  *RawDtbPtr = NULL;
-  VOID  *LiveDtbPtr = (VOID *)(UINTN)SBOOT_LIVE_DTB_ADDR;
+  VOID        *RawDtbPtr = NULL;
+  VOID        *LiveDtbPtr = (VOID *)(UINTN)SBOOT_LIVE_DTB_ADDR;
+  CONST CHAR8 *DtbSource = NULL;
 
-  // Prefer S-Boot's live DTB, but never read beyond the reserved 1 MiB copy.
-  if ((FdtCheckHeader (LiveDtbPtr) == 0) &&
-      (FdtTotalSize (LiveDtbPtr) <= SBOOT_LIVE_DTB_MAX))
-  {
-    RawDtbPtr = LiveDtbPtr;
-    Print (L"[LinuxLoader] Using S-Boot live DTB at 0x9DE40000\n");
+  // vendor_boot v3/v4 specifies one DTB image. The v4 table is a vendor
+  // ramdisk-fragment table, not a multi-DTB table. A DT_TABLE container is
+  // rejected here because this section is expected to contain one FDT.
+  if (VndrHdr->DtbSize > 0) {
+    if (IsAndroidDtTable ((UINT8 *)VndrPart + DtbOffset, VndrHdr->DtbSize)) {
+      Print (L"[LinuxLoader] vendor_boot DTB payload has DT_TABLE magic; expected one FDT.\n");
+    } else {
+      RawDtbPtr = FindValidFdt ((UINT8 *)VndrPart + DtbOffset, VndrHdr->DtbSize);
+    }
+  }
+
+  if (RawDtbPtr != NULL) {
+    DtbSource = "vendor_boot";
+    Print (L"[LinuxLoader] Selected vendor_boot DTB: magic=0xd00dfeed totalsize=0x%x available=0x%x\n",
+           (UINT32)FdtTotalSize (RawDtbPtr), VndrHdr->DtbSize);
   } else {
-    RawDtbPtr = FindValidFdt ((UINT8 *)VndrPart + DtbOffset, VndrHdr->DtbSize);
+    RawDtbPtr = FindValidFdt (LiveDtbPtr, SBOOT_LIVE_DTB_MAX);
+    if (RawDtbPtr != NULL) {
+      DtbSource = "S-Boot";
+      Print (L"[LinuxLoader] vendor_boot DTB absent/invalid; using S-Boot live FDT at 0x%lx totalsize=0x%x\n",
+             SBOOT_LIVE_DTB_ADDR, (UINT32)FdtTotalSize (RawDtbPtr));
+    }
   }
 
   if (RawDtbPtr == NULL) {
-    Print (L"[LinuxLoader] No valid FDT found in vendor_boot DTB section!\n");
+    Print (L"[LinuxLoader] No valid FDT in vendor_boot or S-Boot live FDT.\n");
     return EFI_NOT_FOUND;
   }
 
@@ -1281,7 +1450,8 @@ BootFromAndroidBuffers (
            CombinedRd,
            TotalRdSize,
            ExtraCmdline,
-           FALSE
+           FALSE,
+           DtbSource
            );
 }
 
@@ -1317,7 +1487,17 @@ RunLoader (
       Print (L"[LinuxLoader] Booting unpacked FAT32 \\EFI\\Linux\\Image\n");
       ReadFileFromAnyFs (L"\\EFI\\Linux\\initrd.img", &InitrdBuf, &InitrdSize);
       ReadFileFromAnyFs (L"\\EFI\\Linux\\cmdline.txt", &CmdBuf, &CmdSize);
-      return PrepareAndBootKernel (ImageHandle, KernelBuf, KernelSize, ValidDtb, InitrdBuf, InitrdSize, (CONST CHAR8 *)CmdBuf, TRUE);
+      return PrepareAndBootKernel (
+               ImageHandle,
+               KernelBuf,
+               KernelSize,
+               ValidDtb,
+               InitrdBuf,
+               InitrdSize,
+               (CONST CHAR8 *)CmdBuf,
+               TRUE,
+               "FAT32 o1s.dtb"
+               );
     }
   }
 
