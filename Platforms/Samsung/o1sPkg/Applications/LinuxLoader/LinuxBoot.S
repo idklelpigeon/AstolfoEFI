@@ -118,6 +118,10 @@ ASM_FUNC (Arm64LinuxBoot)
   // Final Linux AArch64 boot protocol registers. D-cache payload ranges were
   // cleaned/invalidated in LinuxLoader.c; the EL-specific path above disables
   // the MMU and data/instruction caches. Invalidate I-cache once more here.
+  // Re-mask DAIF immediately before the final handoff. This is deliberately
+  // repeated after EL-specific MMU/cache shutdown and framebuffer writes.
+  msr   daifset, #0xf
+  isb
   mov   x0, x8
   mov   x1, xzr
   mov   x2, xzr
