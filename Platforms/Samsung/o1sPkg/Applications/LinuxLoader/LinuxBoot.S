@@ -18,15 +18,13 @@ ASM_FUNC (Arm64MaskInterrupts)
 // x0 = kernel Image entry; x1 = DTB; x2 = framebuffer base;
 // x3 = width; x4 = height; x5 = bits-per-pixel.
 ASM_FUNC (Arm64LinuxBoot)
+  // Keep the kernel entry and DTB in scratch registers until final handoff.
   mov   x9, x0
-  mov   x0, x1
+  mov   x8, x1
   mov   x10, x2
   mov   x11, x3
   mov   x12, x4
   mov   x13, x5
-  mov   x1, xzr
-  mov   x2, xzr
-  mov   x3, xzr
 
   msr   daifset, #0xf
   dsb   sy
@@ -82,7 +80,6 @@ ASM_FUNC (Arm64LinuxBoot)
   isb
 
 .Lhandoff:
-  // x0=DTB, x1-x3=0 and x9=kernel entry stay untouched.
   // The o1s display buffer is reserved DRAM marked WRITE_THROUGH in the map.
   // With SCTLR.M=0 and SCTLR.C=0 these are direct physical, uncached stores.
 #if LINUX_BOOT_DEBUG_FRAMEBUFFER
@@ -112,6 +109,17 @@ ASM_FUNC (Arm64LinuxBoot)
 .Lskip_framebuffer:
 #endif
 
+  // Final Linux AArch64 boot protocol registers. D-cache payload ranges were
+  // cleaned/invalidated in LinuxLoader.c; the EL-specific path above disables
+  // the MMU and data/instruction caches. Invalidate I-cache once more here.
+  mov   x0, x8
+  mov   x1, xzr
+  mov   x2, xzr
+  mov   x3, xzr
+  dsb   sy
+  ic    iallu
+  dsb   sy
+  isb
   br    x9
 
 .Lhalt:
