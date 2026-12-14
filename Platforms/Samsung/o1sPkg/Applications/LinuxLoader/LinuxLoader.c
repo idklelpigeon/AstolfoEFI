@@ -3050,51 +3050,75 @@ BootFromAndroidBuffers (
   Print (L"[LinuxLoader] vendor_boot DTB file offset=0x%lx (ALIGN(header_size,page_size) + ALIGN(vendor_ramdisk_size,page_size)); dtb_addr=0x%lx is load-address metadata.\n",
          (UINT64)DtbOffset, VndrHdr->DtbAddr);
 
-  if (VndrHdr->DtbSize == 0) {
-    AsciiSPrint (VendorDtbDiagnostic, sizeof (VendorDtbDiagnostic),
-                 "v%u DTB rejected: dtb_size=0 (dtb_addr=0x%lx)",
-                 VndrHdr->HeaderVersion, VndrHdr->DtbAddr);
-  } else if (IsAndroidDtTable ((UINT8 *)VndrPart + DtbOffset, VndrHdr->DtbSize)) {
-    EFI_STATUS DtTableStatus;
-
-    DtTableStatus = SelectFdtFromAndroidDtTable (
-                      "vendor_boot",
-                      (UINT8 *)VndrPart + DtbOffset,
-                      VndrHdr->DtbSize,
-                      ValidLiveDtbPtr,
-                      &RawDtbPtr,
-                      &RawDtbAvailableSize,
-                      &SelectedDtTableIndex,
-                      VendorDtbDiagnostic,
-                      sizeof (VendorDtbDiagnostic)
-                      );
-    if (EFI_ERROR (DtTableStatus)) {
-      RawDtbPtr = NULL;
-      RawDtbAvailableSize = 0;
-      Print (L"[LinuxLoader] vendor_boot DT_TABLE selection failed: %a (%r)\n",
-             VendorDtbDiagnostic, DtTableStatus);
+  if (USE_SBOOT_LIVE_DTB_DIRECTLY != 0) {
+    if (ValidLiveDtbPtr == NULL) {
+      Print (L"[LinuxLoader] Direct A/B mode requires S-Boot's original live DTB.\n");
+      return EFI_NOT_FOUND;
     }
+
+    RawDtbPtr = ValidLiveDtbPtr;
+    RawDtbAvailableSize = FdtTotalSize (ValidLiveDtbPtr);
+    DtbSource = "S-Boot live DTB (direct A/B)";
+    AsciiSPrint (VendorDtbDiagnostic, sizeof (VendorDtbDiagnostic),
+                 "vendor_boot DTB bypassed by USE_SBOOT_LIVE_DTB_DIRECTLY=1");
+    Print (L"[LinuxLoader] Direct A/B mode selected LiveDtbAddr=0x%lx; vendor_boot DTB table is bypassed.\n",
+           (UINT64)(UINTN)RawDtbPtr);
   } else {
-    RawDtbPtr = FindValidFdt ((UINT8 *)VndrPart + DtbOffset, VndrHdr->DtbSize);
-  }
-
-  if (RawDtbPtr != NULL) {
-    DtbSource = "vendor_boot base DTB";
-  }
-
-  // vendor_boot already contains the offline-merged DTB table. Use its
-  // selected entry directly; never substitute an external merged.dtb file.
-  if (RawDtbPtr == NULL) {
-    Print (L"[LinuxLoader] No valid DTB was found in vendor_boot.\n");
-    return EFI_NOT_FOUND;
+    if (VndrHdr->DtbSize == 0) {
+      AsciiSPrint (VendorDtbDiagnostic, sizeof (VendorDtbDiagnostic),
+                   "v%u DTB rejected: dtb_size=0 (dtb_addr=0x%lx)",
+                   VndrHdr->HeaderVersion, VndrHdr->DtbAddr);
+    } else if (IsAndroidDtTable ((UINT8 *)VndrPart + DtbOffset, VndrHdr->DtbSize)) {
+      EFI_STATUS DtTableStatus;
+  
+      DtTableStatus = SelectFdtFromAndroidDtTable (
+                        "vendor_boot",
+                        (UINT8 *)VndrPart + DtbOffset,
+                        VndrHdr->DtbSize,
+                        ValidLiveDtbPtr,
+                        &RawDtbPtr,
+                        &RawDtbAvailableSize,
+                        &SelectedDtTableIndex,
+                        VendorDtbDiagnostic,
+                        sizeof (VendorDtbDiagnostic)
+                        );
+      if (EFI_ERROR (DtTableStatus)) {
+        RawDtbPtr = NULL;
+        RawDtbAvailableSize = 0;
+        Print (L"[LinuxLoader] vendor_boot DT_TABLE selection failed: %a (%r)\n",
+               VendorDtbDiagnostic, DtTableStatus);
+      }
+    } else {
+      RawDtbPtr = FindValidFdt ((UINT8 *)VndrPart + DtbOffset, VndrHdr->DtbSize);
+    }
+  
+    if (RawDtbPtr != NULL) {
+      DtbSource = "vendor_boot base DTB";
+    }
+  
+    // vendor_boot already contains the offline-merged DTB table. Use its
+    // selected entry directly; never substitute an external merged.dtb file.
+    if (RawDtbPtr == NULL) {
+      Print (L"[LinuxLoader] No valid DTB was found in vendor_boot.\n");
+      return EFI_NOT_FOUND;
+    }
+  
   }
 
 #if SKIP_DTBO_APPLY
-  DtbSource = "vendor_boot pre-merged DTB";
-  AsciiSPrint (DtboDiagnostic, sizeof (DtboDiagnostic),
-               "vendor_boot DTB is pre-merged offline; runtime DTBO application disabled");
-  Print (L"[linuxloader] using pre-merged vendor_boot DTB: table_index=%u available=0x%lx totalsize=0x%x; FdtOverlayApply disabled (SKIP_DTBO_APPLY=1)\n",
-         SelectedDtTableIndex, (UINT64)RawDtbAvailableSize, (UINT32)FdtTotalSize (RawDtbPtr));
+  if (USE_SBOOT_LIVE_DTB_DIRECTLY != 0) {
+    DtbSource = "S-Boot live DTB (direct A/B)";
+    AsciiSPrint (DtboDiagnostic, sizeof (DtboDiagnostic),
+                 "direct live DTB selected; runtime DTBO application disabled");
+    Print (L"[linuxloader] using S-Boot LiveDtbAddr directly: 0x%lx totalsize=0x%x; vendor_boot merged DTB bypassed.\n",
+           (UINT64)(UINTN)RawDtbPtr, (UINT32)FdtTotalSize (RawDtbPtr));
+  } else {
+    DtbSource = "vendor_boot pre-merged DTB";
+    AsciiSPrint (DtboDiagnostic, sizeof (DtboDiagnostic),
+                 "vendor_boot DTB is pre-merged offline; runtime DTBO application disabled");
+    Print (L"[linuxloader] using pre-merged vendor_boot DTB: table_index=%u available=0x%lx totalsize=0x%x; FdtOverlayApply disabled (SKIP_DTBO_APPLY=1)\n",
+           SelectedDtTableIndex, (UINT64)RawDtbAvailableSize, (UINT32)FdtTotalSize (RawDtbPtr));
+  }
   (VOID)DtboPart;
   (VOID)DtboPartSz;
   (VOID)SelectedDtboIndex;
