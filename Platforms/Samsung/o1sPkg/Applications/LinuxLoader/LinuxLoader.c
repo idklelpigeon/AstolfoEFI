@@ -2853,7 +2853,8 @@ PrepareAndBootKernel (
   Print (L"\n[LinuxLoader] PRE-ExitBootServices MEMORY / KERNEL DIAGNOSTICS\n");
   Print (L"  LiveDtbAddr : 0x%lx source=%a magic=0x%02x%02x%02x%02x (expected 0xd00dfeed)\n",
          (UINT64)(UINTN)LiveFdt, mSbootLiveDtbSource,
-         LiveMagic[0], LiveMagic[1], LiveMagic[2], LiveMagic[3]);
+         (UINT32)LiveMagic[0], (UINT32)LiveMagic[1],
+         (UINT32)LiveMagic[2], (UINT32)LiveMagic[3]);
   Print (L"  /memory           found=%a copied=%a\n",
          LiveMemoryFound ? "yes" : "no", LiveMemoryCopied ? "yes" : "no");
   Print (L"  /reserved-memory  found=%a copied=%a\n",
@@ -2870,10 +2871,10 @@ PrepareAndBootKernel (
   Print (L"  InitrdStart      : 0x%lx\n", InitrdStart);
   Print (L"  InitrdEnd        : 0x%lx\n", InitrdEnd);
   Print (L"  KernelEntry[0..7]: %02x %02x %02x %02x %02x %02x %02x %02x\n",
-         ((UINT8 *)KernelImage)[0], ((UINT8 *)KernelImage)[1],
-         ((UINT8 *)KernelImage)[2], ((UINT8 *)KernelImage)[3],
-         ((UINT8 *)KernelImage)[4], ((UINT8 *)KernelImage)[5],
-         ((UINT8 *)KernelImage)[6], ((UINT8 *)KernelImage)[7]);
+         (UINT32)((UINT8 *)KernelImage)[0], (UINT32)((UINT8 *)KernelImage)[1],
+         (UINT32)((UINT8 *)KernelImage)[2], (UINT32)((UINT8 *)KernelImage)[3],
+         (UINT32)((UINT8 *)KernelImage)[4], (UINT32)((UINT8 *)KernelImage)[5],
+         (UINT32)((UINT8 *)KernelImage)[6], (UINT32)((UINT8 *)KernelImage)[7]);
 
   Print (L"[linuxloader] checkpoint: before ExitBootServices\n");
   gBS->Stall (3000000);
