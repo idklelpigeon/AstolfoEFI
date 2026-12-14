@@ -45,6 +45,18 @@ ASM_FUNC (Arm64LinuxBoot)
   b     .Lhalt
 
 .Ldisable_el2:
+  // Hand Linux a clean AArch64 EL2 context. Allow EL1 physical/virtual
+  // counter access, zero the virtual offset, set the Linux coprocessor-trap
+  // baseline, and advertise AArch64 EL1 through HCR_EL2.RW.
+  mov   x6, #3
+  msr   cnthctl_el2, x6
+  msr   cntvoff_el2, xzr
+  mov   x6, #0x33ff
+  msr   cptr_el2, x6
+  movz  x6, #0x8000, lsl #16
+  msr   hcr_el2, x6
+  isb
+
   mrs   x5, sctlr_el2
   mov   x6, #0x1005
   bic   x5, x5, x6

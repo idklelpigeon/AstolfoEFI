@@ -12,6 +12,7 @@
 #include <Library/FileHandleLib.h>
 #include <Library/MemoryMapHelperLib.h>
 #include <Library/MemoryMapLib.h>
+#include <Protocol/SimpleTextIn.h>
 
 #include <Protocol/BlockIo.h>
 #include <Protocol/PartitionInfo.h>
@@ -550,6 +551,7 @@ EFI_STATUS
 AllocateLinuxKernelImage (
   IN CONST VOID *SourceImage,
   IN UINTN SourceSize,
+  IN UINTN TailAllocationSize,
   OUT VOID **KernelImage,
   OUT UINTN *KernelMemorySize,
   OUT UINT64 *TextOffset,
@@ -563,7 +565,7 @@ AllocateLinuxKernelImage (
   UINT64 DramBase, BestBase, RegionStart, RegionEnd, CandidateBase;
   EFI_PHYSICAL_ADDRESS AllocationBase;
   EFI_MEMORY_DESCRIPTOR *MemoryMap;
-  UINTN MapSize, MapKey, DescriptorSize, EntryCount, Pages, Index;
+  UINTN MapSize, MapKey, DescriptorSize, EntryCount, Pages, KernelPages, TailPages, Index;
   UINT32 DescriptorVersion;
 
   if ((SourceImage == NULL) || (KernelImage == NULL) ||
@@ -604,16 +606,31 @@ AllocateLinuxKernelImage (
   }
 
   RequiredImageSize = *ImageSize;
-  if (*TextOffset > MAX_UINT64 - RequiredImageSize) {
-    return EFI_BAD_BUFFER_SIZE;
-  }
-  AllocationSize = *TextOffset + RequiredImageSize;
-  if (AllocationSize > (MAX_UINTN - EFI_PAGE_SIZE)) {
+  if ((*TextOffset > MAX_UINT64 - RequiredImageSize) ||
+      (TailAllocationSize == 0))
+  {
     return EFI_BAD_BUFFER_SIZE;
   }
 
-  Pages = (UINTN)((AllocationSize + EFI_PAGE_SIZE - 1) / EFI_PAGE_SIZE);
-  if (Pages == 0) {
+  AllocationSize = *TextOffset + RequiredImageSize;
+  if ((AllocationSize > MAX_UINTN - (EFI_PAGE_SIZE - 1)) ||
+      (TailAllocationSize > MAX_UINTN - (EFI_PAGE_SIZE - 1)))
+  {
+    return EFI_BAD_BUFFER_SIZE;
+  }
+
+  // Reserve the page-rounded kernel span and the DTB tail as one contiguous
+  // low-DRAM allocation. The DTB starts on the first page after the kernel.
+  KernelPages = (UINTN)((AllocationSize + EFI_PAGE_SIZE - 1) / EFI_PAGE_SIZE);
+  TailPages = (UINTN)((TailAllocationSize + EFI_PAGE_SIZE - 1) / EFI_PAGE_SIZE);
+  if ((KernelPages == 0) || (TailPages == 0) ||
+      (KernelPages > MAX_UINTN - TailPages))
+  {
+    return EFI_BAD_BUFFER_SIZE;
+  }
+
+  Pages = KernelPages + TailPages;
+  if ((UINT64)Pages > (MAX_UINT64 / EFI_PAGE_SIZE)) {
     return EFI_BAD_BUFFER_SIZE;
   }
   AllocationBytes = (UINT64)Pages * EFI_PAGE_SIZE;
@@ -707,6 +724,8 @@ AllocateLinuxKernelImage (
   // Cache maintenance covers the complete ARM64 Image image_size span.
   *KernelMemorySize = (UINTN)*ImageSize;
   *KernelBase = BestBase;
+  Print (L"[LinuxLoader] Reserved contiguous kernel+DTB allocation: base=0x%lx kernel_pages=%u dtb_tail_pages=%u total_pages=%u\n",
+         BestBase, (UINT32)KernelPages, (UINT32)TailPages, (UINT32)Pages);
   Print (L"[LinuxLoader] ARM64 Image: text_offset=0x%lx image_size=0x%lx flags=0x%lx\n",
          *TextOffset, *ImageSize, Header->Flags);
   Print (L"[LinuxLoader] Kernel placement: 2MiB base=0x%lx Image=0x%lx reserved=0x%lx\n",
@@ -772,6 +791,11 @@ ValidatePayloadPlacement (
   }
 
   KernelAllocationSize = TextOffset + KernelSize;
+  if (KernelAllocationSize > MAX_UINT64 - (EFI_PAGE_SIZE - 1)) {
+    return EFI_INVALID_PARAMETER;
+  }
+  KernelAllocationSize = (KernelAllocationSize + EFI_PAGE_SIZE - 1) &
+                         ~((UINT64)EFI_PAGE_SIZE - 1);
   if (KernelBase > MAX_UINT64 - KernelAllocationSize) {
     return EFI_INVALID_PARAMETER;
   }
@@ -948,6 +972,80 @@ GetDebugFramebuffer (
 }
 
 STATIC
+VOID
+WaitForHandoffKeyOrTimeout (
+  VOID
+  )
+{
+  EFI_STATUS                       Status;
+  EFI_EVENT                        TimerEvent;
+  EFI_EVENT                        Events[2];
+  UINTN                            EventIndex;
+  EFI_SIMPLE_TEXT_INPUT_PROTOCOL  *ConsoleIn;
+  EFI_INPUT_KEY                    Key;
+
+  Print (L"[LinuxLoader] Waiting up to 3 minutes. Press Power or Volume Up to skip.\n");
+
+  ConsoleIn = (gST != NULL) ? gST->ConIn : NULL;
+  if ((ConsoleIn == NULL) || (ConsoleIn->WaitForKey == NULL) ||
+      (ConsoleIn->ReadKeyStroke == NULL))
+  {
+    Print (L"[LinuxLoader] Console input unavailable; stalling for 180 seconds.\n");
+    gBS->Stall (180000000);
+    return;
+  }
+
+  Status = gBS->CreateEvent (EVT_TIMER, 0, NULL, NULL, &TimerEvent);
+  if (EFI_ERROR (Status)) {
+    Print (L"[LinuxLoader] Timer creation failed (%r); stalling for 180 seconds.\n", Status);
+    gBS->Stall (180000000);
+    return;
+  }
+
+  // UEFI timer units are 100 ns: 180,000,000 us = 1,800,000,000 units.
+  Status = gBS->SetTimer (TimerEvent, TimerRelative, 1800000000ULL);
+  if (EFI_ERROR (Status)) {
+    Print (L"[LinuxLoader] Timer setup failed (%r); stalling for 180 seconds.\n", Status);
+    gBS->CloseEvent (TimerEvent);
+    gBS->Stall (180000000);
+    return;
+  }
+
+  Events[0] = ConsoleIn->WaitForKey;
+  Events[1] = TimerEvent;
+
+  while (TRUE) {
+    Status = gBS->WaitForEvent (ARRAY_SIZE (Events), Events, &EventIndex);
+    if (EFI_ERROR (Status)) {
+      Print (L"[LinuxLoader] WaitForEvent failed (%r); continuing after fallback stall.\n", Status);
+      gBS->CloseEvent (TimerEvent);
+      gBS->Stall (180000000);
+      return;
+    }
+
+    if (EventIndex == 1) {
+      Print (L"[LinuxLoader] 3-minute handoff log wait completed.\n");
+      break;
+    }
+
+    Status = ConsoleIn->ReadKeyStroke (ConsoleIn, &Key);
+    if (EFI_ERROR (Status)) {
+      continue;
+    }
+
+    // o1s KeypadDeviceLib maps Volume Up to SCAN_UP and Power to Enter.
+    if ((Key.ScanCode == SCAN_UP) || (Key.UnicodeChar == CHAR_CARRIAGE_RETURN)) {
+      Print (L"[LinuxLoader] Power/Volume Up detected; skipping handoff wait.\n");
+      break;
+    }
+
+    Print (L"[LinuxLoader] Key ignored; press Power or Volume Up to skip.\n");
+  }
+
+  gBS->CloseEvent (TimerEvent);
+}
+
+STATIC
 EFI_STATUS
 PrepareAndBootKernel (
   IN EFI_HANDLE   ImageHandle,
@@ -967,6 +1065,7 @@ PrepareAndBootKernel (
   UINT64      TextOffset;
   UINT64      ImageSize;
   UINT64      KernelBase;
+  UINT64      KernelReservedSize;
   UINTN       RawFdtSize;
   UINTN       NewFdtSize;
   UINTN       FdtBufferSize;
@@ -981,9 +1080,24 @@ PrepareAndBootKernel (
   UINT32      FrameBufferBpp = 0;
   UINTN       FrameBufferSize = 0;
 
+  if ((RawFdt == NULL) || (FdtCheckHeader (RawFdt) != 0)) {
+    Print (L"[LinuxLoader] Invalid input DTB.\n");
+    return EFI_INVALID_PARAMETER;
+  }
+
+  RawFdtSize = FdtTotalSize (RawFdt);
+  if ((RawFdtSize < FDT_HEADER_SIZE) || (RawFdtSize > (0x00200000U - FDT_EXTRA_SPACE))) {
+    Print (L"[LinuxLoader] DTB size is invalid or exceeds the 2MiB ARM64 limit: 0x%x\n", (UINT32)RawFdtSize);
+    return EFI_BAD_BUFFER_SIZE;
+  }
+
+  NewFdtSize = RawFdtSize + FDT_EXTRA_SPACE;
+  FdtBufferSize = EFI_PAGES_TO_SIZE (EFI_SIZE_TO_PAGES (NewFdtSize));
+
   Status = AllocateLinuxKernelImage (
              KernelBuf,
              KernelSize,
+             FdtBufferSize,
              &KernelImage,
              &KernelMemorySize,
              &TextOffset,
@@ -994,31 +1108,30 @@ PrepareAndBootKernel (
     return Status;
   }
 
-  if ((RawFdt == NULL) || (FdtCheckHeader (RawFdt) != 0)) {
-    Print (L"[LinuxLoader] Invalid input DTB.\n");
-    return EFI_INVALID_PARAMETER;
-  }
-
-  RawFdtSize = FdtTotalSize (RawFdt);
-  if ((RawFdtSize < 40) || (RawFdtSize > (0x00200000U - FDT_EXTRA_SPACE))) {
-    Print (L"[LinuxLoader] DTB size is invalid or exceeds the 2MiB ARM64 limit: 0x%x\n", (UINT32)RawFdtSize);
+  // The kernel base allocation is page-rounded; place the patched DTB in the
+  // contiguous tail reserved by AllocateLinuxKernelImage, immediately after it.
+  if ((TextOffset > MAX_UINT64 - ImageSize) ||
+      ((TextOffset + ImageSize) > MAX_UINT64 - (EFI_PAGE_SIZE - 1)))
+  {
     return EFI_BAD_BUFFER_SIZE;
   }
+  KernelReservedSize = ((TextOffset + ImageSize + EFI_PAGE_SIZE - 1) /
+                        EFI_PAGE_SIZE) * EFI_PAGE_SIZE;
+  if ((KernelBase > MAX_UINT64 - KernelReservedSize) ||
+      (KernelBase + KernelReservedSize > MAX_UINTN))
+  {
+    return EFI_BAD_BUFFER_SIZE;
+  }
+  Fdt = (VOID *)(UINTN)(KernelBase + KernelReservedSize);
+  ZeroMem (Fdt, FdtBufferSize);
 
-  NewFdtSize = RawFdtSize + FDT_EXTRA_SPACE;
-  FdtBufferSize = EFI_PAGES_TO_SIZE (EFI_SIZE_TO_PAGES (NewFdtSize));
-  Fdt = AllocatePages (EFI_SIZE_TO_PAGES (NewFdtSize));
-  if (Fdt == NULL) {
-    return EFI_OUT_OF_RESOURCES;
+  if (((UINTN)Fdt & 7U) != 0) {
+    Print (L"[LinuxLoader] Contiguous DTB address is not 8-byte aligned.\n");
+    return EFI_INVALID_PARAMETER;
   }
 
   if (FdtOpenInto (RawFdt, Fdt, (INT32)NewFdtSize) != 0) {
     Print (L"[LinuxLoader] FdtOpenInto failed.\n");
-    return EFI_INVALID_PARAMETER;
-  }
-
-  if (((UINTN)Fdt & 7U) != 0) {
-    Print (L"[LinuxLoader] Allocated DTB is not 8-byte aligned.\n");
     return EFI_INVALID_PARAMETER;
   }
 
@@ -1153,13 +1266,15 @@ PrepareAndBootKernel (
   Print (L"  Exception  : %a (CurrentEL=0x%lx)\n",
          (CurrentEl == 0x8) ? "EL2" : ((CurrentEl == 0x4) ? "EL1" : "unknown"),
          CurrentEl);
+  Print (L"  KernelBase : 0x%lx\n", KernelBase);
+  Print (L"  text_offset: 0x%lx\n", TextOffset);
+  Print (L"  image_size : 0x%lx\n", ImageSize);
   Print (L"  KernelEntry: 0x%lx\n", (UINT64)(UINTN)KernelImage);
   Print (L"  DtbAddr    : 0x%lx (totalsize=0x%x)\n",
          (UINT64)(UINTN)Fdt, (UINT32)FdtTotalSize (Fdt));
   Print (L"  InitrdStart: 0x%lx\n", InitrdStart);
   Print (L"  InitrdEnd  : 0x%lx\n", InitrdEnd);
-  Print (L"[LinuxLoader] Holding summary for 1.5 seconds before ExitBootServices...\n");
-  gBS->Stall (1500000);
+  WaitForHandoffKeyOrTimeout ();
 
   if ((FrameBufferBase != 0) && (FrameBufferSize > 0)) {
     WriteBackInvalidateDataCacheRange ((VOID *)(UINTN)FrameBufferBase, FrameBufferSize);
