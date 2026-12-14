@@ -1778,12 +1778,16 @@ PrepareAndBootKernel (
   IN UINTN        KernelSize,
   IN VOID         *RawFdt,
   IN UINTN        RawFdtAvailableSize,
+  IN VOID         *DtbOverlay,
+  IN UINTN        DtbOverlayAvailableSize,
+  IN VOID         *LiveFdt,
   IN VOID         *InitrdBuf,
   IN UINTN        InitrdSize,
   IN CONST CHAR8  *ExtraCmdline,
   IN BOOLEAN      ReplaceCmdline,
   IN CONST CHAR8  *DtbSource,
-  IN CONST CHAR8  *VendorDtbDiagnostic
+  IN CONST CHAR8  *VendorDtbDiagnostic,
+  IN CONST CHAR8  *DtboDiagnostic
   )
 {
   EFI_STATUS  Status;
@@ -1796,9 +1800,14 @@ PrepareAndBootKernel (
   UINTN       DtbAllocationSize = 0;
   VOID        *PlacedInitrdBuf = NULL;
   UINTN       RawFdtSize;
+  UINTN       OverlayFdtSize = 0;
   UINTN       NewFdtSize;
   UINTN       FdtBufferSize;
+  UINTN       LiveFdtSize = 0;
   VOID        *Fdt;
+  BOOLEAN     OverlayApplied = FALSE;
+  CONST CHAR8 *EffectiveDtbSource = DtbSource;
+  CHAR8       EffectiveDtboDiagnostic[384];
   INTN        Chosen;
   UINT64      InitrdStart = 0;
   UINT64      InitrdEnd = 0;
@@ -1817,15 +1826,65 @@ PrepareAndBootKernel (
   RawFdtSize = FdtTotalSize (RawFdt);
   if ((RawFdtAvailableSize < FDT_HEADER_SIZE) ||
       (RawFdtSize < FDT_HEADER_SIZE) ||
-      (RawFdtSize > RawFdtAvailableSize) ||
-      (RawFdtSize > (0x00200000U - FDT_EXTRA_SPACE)))
+      (RawFdtSize > RawFdtAvailableSize))
   {
-    Print (L"[LinuxLoader] DTB size is invalid or exceeds the 2MiB ARM64 limit: 0x%x\n", (UINT32)RawFdtSize);
+    Print (L"[LinuxLoader] DTB size invalid for selected slice: total=0x%x available=0x%lx.\n",
+           (UINT32)RawFdtSize, (UINT64)RawFdtAvailableSize);
     return EFI_BAD_BUFFER_SIZE;
   }
 
-  NewFdtSize = RawFdtSize + FDT_EXTRA_SPACE;
+  if (DtbOverlay != NULL) {
+    if ((DtbOverlayAvailableSize < FDT_HEADER_SIZE) ||
+        (FdtCheckHeader (DtbOverlay) != 0))
+    {
+      Print (L"[LinuxLoader] Selected DTBO is not a valid raw FDT overlay.\n");
+      return EFI_COMPROMISED_DATA;
+    }
+
+    OverlayFdtSize = FdtTotalSize (DtbOverlay);
+    if ((OverlayFdtSize < FDT_HEADER_SIZE) ||
+        (OverlayFdtSize > DtbOverlayAvailableSize))
+    {
+      Print (L"[LinuxLoader] DTBO totalsize=0x%x exceeds selected dt_size=0x%lx.\n",
+             (UINT32)OverlayFdtSize, (UINT64)DtbOverlayAvailableSize);
+      return EFI_BAD_BUFFER_SIZE;
+    }
+  }
+
+  if ((LiveFdt != NULL) && (FdtCheckHeader (LiveFdt) == 0)) {
+    LiveFdtSize = FdtTotalSize (LiveFdt);
+    if ((LiveFdtSize < FDT_HEADER_SIZE) || (LiveFdtSize > SBOOT_LIVE_DTB_MAX)) {
+      LiveFdtSize = 0;
+    }
+  }
+
+  if ((RawFdtSize > MAX_UINTN - OverlayFdtSize) ||
+      (RawFdtSize + OverlayFdtSize > MAX_UINTN - FDT_OVERLAY_EXTRA_SPACE))
+  {
+    return EFI_BAD_BUFFER_SIZE;
+  }
+
+  NewFdtSize = (DtbOverlay != NULL) ?
+               (RawFdtSize + OverlayFdtSize + FDT_OVERLAY_EXTRA_SPACE) :
+               (RawFdtSize + FDT_EXTRA_SPACE);
+
+  // A live S-Boot FDT provides enough space for the fallback copy if overlay
+  // relocation or application fails after the working buffer is opened.
+  if ((DtbOverlay != NULL) && (LiveFdtSize > 0) &&
+      (NewFdtSize < LiveFdtSize + FDT_OVERLAY_EXTRA_SPACE))
+  {
+    NewFdtSize = LiveFdtSize + FDT_OVERLAY_EXTRA_SPACE;
+  }
+
+  if ((NewFdtSize > 0x00200000U) || (NewFdtSize > MAX_INT32)) {
+    Print (L"[LinuxLoader] Expanded DTB needs 0x%lx bytes; exceeds the 2MiB handoff limit.\n",
+           (UINT64)NewFdtSize);
+    return EFI_BAD_BUFFER_SIZE;
+  }
+
   FdtBufferSize = EFI_PAGES_TO_SIZE (EFI_SIZE_TO_PAGES (NewFdtSize));
+  AsciiSPrint (EffectiveDtboDiagnostic, sizeof (EffectiveDtboDiagnostic), "%a",
+               (DtboDiagnostic != NULL) ? DtboDiagnostic : "no DTBO diagnostic");
 
   Status = AllocateLinuxKernelImage (
              KernelBuf,
@@ -1904,12 +1963,59 @@ PrepareAndBootKernel (
   Print (L"[LinuxLoader] Copying selected raw FDT slice: available_dt_size=0x%lx meaningful_totalsize=0x%x destination=0x%lx\n",
          (UINT64)RawFdtAvailableSize, (UINT32)RawFdtSize, (UINT64)(UINTN)Fdt);
   if (FdtOpenInto (RawFdt, Fdt, (INT32)NewFdtSize) != 0) {
-    Print (L"[LinuxLoader] FdtOpenInto failed.\n");
+    Print (L"[LinuxLoader] FdtOpenInto failed for base DTB.\n");
     return EFI_INVALID_PARAMETER;
   }
 
-  // Preserve S-Boot's runtime memory map when the input DTB already has /memory.
+  if (DtbOverlay != NULL) {
+    INT32 OverlayStatus;
+
+    Print (L"[LinuxLoader] Applying selected DTBO: slice=0x%lx overlay_totalsize=0x%x working_capacity=0x%lx.\n",
+           (UINT64)DtbOverlayAvailableSize, (UINT32)OverlayFdtSize, (UINT64)NewFdtSize);
+    OverlayStatus = FdtOverlayApply (Fdt, DtbOverlay);
+    if (OverlayStatus == 0) {
+      OverlayApplied = TRUE;
+      AsciiSPrint (EffectiveDtboDiagnostic, sizeof (EffectiveDtboDiagnostic),
+                   "%a; FdtOverlayApply=0", (DtboDiagnostic != NULL) ? DtboDiagnostic : "DTBO selected");
+      Print (L"[LinuxLoader] FdtOverlayApply succeeded; current DTB header totalsize=0x%x.\n",
+             (UINT32)FdtTotalSize (Fdt));
+    } else {
+      Print (L"[LinuxLoader] FdtOverlayApply failed: %d (%a); restoring S-Boot's live merged FDT.\n",
+             OverlayStatus, FdtStrerror (OverlayStatus));
+      if ((LiveFdt == NULL) || (FdtCheckHeader (LiveFdt) != 0) ||
+          (FdtOpenInto (LiveFdt, Fdt, (INT32)NewFdtSize) != 0))
+      {
+        Print (L"[LinuxLoader] No valid S-Boot live FDT fallback is available after DTBO failure.\n");
+        return EFI_DEVICE_ERROR;
+      }
+
+      EffectiveDtbSource = "S-Boot (DTBO apply fallback)";
+      AsciiSPrint (EffectiveDtboDiagnostic, sizeof (EffectiveDtboDiagnostic),
+                   "FdtOverlayApply failed: %d (%a); using live S-Boot FDT with overlays",
+                   OverlayStatus, FdtStrerror (OverlayStatus));
+    }
+  }
+
+  if ((LiveFdt != NULL) && (FdtCheckHeader (LiveFdt) == 0)) {
+    Status = MergeLiveFdtRootNode (Fdt, LiveFdt, "memory");
+    if (EFI_ERROR (Status)) {
+      return Status;
+    }
+
+    Status = MergeLiveFdtRootNode (Fdt, LiveFdt, "reserved-memory");
+    if (EFI_ERROR (Status)) {
+      return Status;
+    }
+
+    Status = MergeLiveFdtRootNode (Fdt, LiveFdt, "chosen");
+    if (EFI_ERROR (Status)) {
+      return Status;
+    }
+  }
+
+  // Preserve S-Boot's runtime memory map and /reserved-memory (including ramoops).
   if (FdtSubnodeOffset (Fdt, 0, "memory") < 0) {
+    Print (L"[LinuxLoader] /memory absent after overlay and S-Boot merge; synthesizing it from the UEFI memory map.\n");
     Status = PatchMemoryNodeFromUefiMap (Fdt);
     if (EFI_ERROR (Status)) {
       Print (L"[LinuxLoader] Failed to patch /memory node: %r\n", Status);
@@ -2004,6 +2110,19 @@ PrepareAndBootKernel (
     FdtDelProp (Fdt, Chosen, "linux,initrd-end");
   }
 
+  Status = FdtPack (Fdt);
+  if (Status != 0) {
+    Print (L"[LinuxLoader] FdtPack failed after overlay/node/chosen merge: %d (%a).\n",
+           Status, FdtStrerror (Status));
+    return EFI_DEVICE_ERROR;
+  }
+  if (FdtCheckHeader (Fdt) != 0) {
+    Print (L"[LinuxLoader] Final merged DTB failed FdtCheckHeader.\n");
+    return EFI_COMPROMISED_DATA;
+  }
+  Print (L"[LinuxLoader] Final merged DTB: totalsize=0x%x allocated_slot=0x%lx overlay_applied=%u.\n",
+         (UINT32)FdtTotalSize (Fdt), (UINT64)FdtBufferSize, OverlayApplied ? 1U : 0U);
+
   Status = ValidatePayloadPlacement (
               KernelBase,
               TextOffset,
@@ -2049,9 +2168,10 @@ PrepareAndBootKernel (
 
   __asm__ volatile ("mrs %0, CurrentEL" : "=r" (CurrentEl));
   Print (L"\n[LinuxLoader] PRE-JUMP HANDOFF SUMMARY\n");
-  Print (L"  DTB source : %a\n", (DtbSource != NULL) ? DtbSource : "unknown");
+  Print (L"  DTB source : %a\n", (EffectiveDtbSource != NULL) ? EffectiveDtbSource : "unknown");
   Print (L"  vendor_boot: %a\n",
          (VendorDtbDiagnostic != NULL) ? VendorDtbDiagnostic : "not applicable");
+  Print (L"  dtbo       : %a\n", EffectiveDtboDiagnostic);
   Print (L"  Exception  : %a (CurrentEL=0x%lx)\n",
          (CurrentEl == 0x8) ? "EL2" : ((CurrentEl == 0x4) ? "EL1" : "unknown"),
          CurrentEl);
