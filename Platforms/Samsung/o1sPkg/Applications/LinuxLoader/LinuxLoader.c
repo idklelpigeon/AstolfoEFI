@@ -551,19 +551,16 @@ ScoreFdtAgainstLiveSbootFdt (
   )
 {
   INT32 Score;
-  INT32 CandidateSize;
-  INT32 LiveSize;
 
   Score = 0;
+  // compatible and model are independent positive match signals. A different
+  // model string alone must not cancel an exact compatible match; explicit
+  // board/revision property conflicts below carry the stronger penalties.
   if (FdtStringListsHaveCommonItem (CandidateFdt, LiveFdt, "compatible")) {
     Score += 1000;
-  } else if ((FdtGetProp (CandidateFdt, 0, "compatible", &CandidateSize) != NULL) &&
-             (FdtGetProp (LiveFdt, 0, "compatible", &LiveSize) != NULL))
-  {
-    Score -= 2000;
   }
 
-  Score += ScoreMatchingRootProperty (CandidateFdt, LiveFdt, "model", 700, 1200);
+  Score += ScoreMatchingRootProperty (CandidateFdt, LiveFdt, "model", 700, 0);
   Score += ScoreMatchingRootProperty (CandidateFdt, LiveFdt, "samsung,board_id", 2400, 4800);
   Score += ScoreMatchingRootProperty (CandidateFdt, LiveFdt, "samsung,rev", 3200, 6400);
   Score += ScoreMatchingRootProperty (CandidateFdt, LiveFdt, "id", 1600, 3200);
