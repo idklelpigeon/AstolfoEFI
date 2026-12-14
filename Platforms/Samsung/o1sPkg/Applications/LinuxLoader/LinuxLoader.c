@@ -1657,7 +1657,8 @@ MergeMissingFdtNodeContent (
   IN OUT VOID  *DestinationFdt,
   IN INT32    DestinationNode,
   IN VOID     *SourceFdt,
-  IN INT32    SourceNode
+  IN INT32    SourceNode,
+  IN BOOLEAN  ReplaceExistingProperties
   )
 {
   INT32 PropertyOffset;
@@ -1687,7 +1688,9 @@ MergeMissingFdtNodeContent (
       return EFI_COMPROMISED_DATA;
     }
 
-    if (FdtGetProp (DestinationFdt, DestinationNode, PropertyName, NULL) == NULL) {
+    if (ReplaceExistingProperties ||
+        (FdtGetProp (DestinationFdt, DestinationNode, PropertyName, NULL) == NULL))
+    {
       if (FdtSetProp (DestinationFdt, DestinationNode, PropertyName,
                       PropertyValue, (UINT32)PropertySize) != 0)
       {
@@ -1718,7 +1721,8 @@ MergeMissingFdtNodeContent (
     }
 
     Status = MergeMissingFdtNodeContent (
-               DestinationFdt, DestinationChild, SourceFdt, SourceChild);
+               DestinationFdt, DestinationChild, SourceFdt, SourceChild,
+               ReplaceExistingProperties);
     if (EFI_ERROR (Status)) {
       return Status;
     }
@@ -1732,7 +1736,8 @@ EFI_STATUS
 MergeLiveFdtRootNode (
   IN OUT VOID        *DestinationFdt,
   IN     VOID        *LiveFdt,
-  IN     CONST CHAR8 *NodeName
+  IN     CONST CHAR8 *NodeName,
+  IN     BOOLEAN     ReplaceExistingProperties
   )
 {
   INT32       LiveNode;
@@ -1758,12 +1763,15 @@ MergeLiveFdtRootNode (
       return EFI_DEVICE_ERROR;
     }
     Print (L"[LinuxLoader] Restoring missing /%a node from S-Boot live FDT.\n", NodeName);
+  } else if (ReplaceExistingProperties) {
+    Print (L"[LinuxLoader] Synchronizing /%a properties and children from S-Boot live FDT.\n", NodeName);
   } else {
-    Print (L"[LinuxLoader] Verifying /%a and merging missing live properties/children.\n", NodeName);
+    Print (L"[LinuxLoader] Preserving existing /%a values and merging missing live properties/children.\n", NodeName);
   }
 
   Status = MergeMissingFdtNodeContent (
-             DestinationFdt, DestinationNode, LiveFdt, LiveNode);
+             DestinationFdt, DestinationNode, LiveFdt, LiveNode,
+             ReplaceExistingProperties);
   if (EFI_ERROR (Status)) {
     Print (L"[LinuxLoader] Failed to preserve S-Boot /%a subtree: %r\n", NodeName, Status);
   }
@@ -1997,17 +2005,17 @@ PrepareAndBootKernel (
   }
 
   if ((LiveFdt != NULL) && (FdtCheckHeader (LiveFdt) == 0)) {
-    Status = MergeLiveFdtRootNode (Fdt, LiveFdt, "memory");
+    Status = MergeLiveFdtRootNode (Fdt, LiveFdt, "memory", TRUE);
     if (EFI_ERROR (Status)) {
       return Status;
     }
 
-    Status = MergeLiveFdtRootNode (Fdt, LiveFdt, "reserved-memory");
+    Status = MergeLiveFdtRootNode (Fdt, LiveFdt, "reserved-memory", TRUE);
     if (EFI_ERROR (Status)) {
       return Status;
     }
 
-    Status = MergeLiveFdtRootNode (Fdt, LiveFdt, "chosen");
+    Status = MergeLiveFdtRootNode (Fdt, LiveFdt, "chosen", FALSE);
     if (EFI_ERROR (Status)) {
       return Status;
     }
