@@ -38,6 +38,7 @@ GetFdtRejectionReason (
 #define SBOOT_LIVE_DTB_ADDR             0x9DE40000ULL
 #define SBOOT_LIVE_DTB_MAX              0x00100000U
 #define ARM64_IMAGE_HEADER_SIZE         64U
+#define ARM64_IMAGE_TEXT_OFFSET_OFFSET  0x08U
 #define ARM64_KERNEL_ALIGNMENT         0x00200000ULL
 #define ARM64_INITRD_WINDOW_ALIGNMENT  0x40000000ULL
 #define ARM64_INITRD_WINDOW_MAX_SIZE   0x800000000ULL
@@ -399,6 +400,58 @@ FindValidFdt (
     return ValidateFdtAtAddress (OffsetBlob, BlobSize - SAMSUNG_DT_HEADER_SIZE);
   }
 
+  return NULL;
+}
+
+
+STATIC
+VOID *
+LocateSbootLiveFdt (
+  VOID
+  )
+{
+  VOID  *Candidate;
+  UINTN Index;
+
+  // o1s MemoryMapLib reserves [0x9DE40000, 0x9DF40000) for S-Boot's
+  // original live DTB. Prefer this known platform handoff location.
+  Candidate = FindValidFdt (
+                (VOID *)(UINTN)SBOOT_LIVE_DTB_ADDR,
+                SBOOT_LIVE_DTB_MAX
+                );
+  if (Candidate != NULL) {
+    Print (L"[LinuxLoader] S-Boot live DTB found at reserved address 0x%lx (totalsize=0x%x).\n",
+           (UINT64)(UINTN)Candidate, (UINT32)FdtTotalSize (Candidate));
+    return Candidate;
+  }
+
+  // Some firmware revisions also publish the live DTB in the EFI system
+  // configuration table. Accept it only after validating the FDT header.
+  if ((gST != NULL) && (gST->ConfigurationTable != NULL)) {
+    for (Index = 0; Index < gST->NumberOfTableEntries; Index++) {
+      if (CompareMem (
+            &gST->ConfigurationTable[Index].VendorGuid,
+            &gFdtTableGuid,
+            sizeof (EFI_GUID)
+            ) != 0)
+      {
+        continue;
+      }
+
+      Candidate = FindValidFdt (
+                    gST->ConfigurationTable[Index].VendorTable,
+                    SBOOT_LIVE_DTB_MAX
+                    );
+      if (Candidate != NULL) {
+        Print (L"[LinuxLoader] S-Boot live DTB found in EFI configuration table at 0x%lx (totalsize=0x%x).\n",
+               (UINT64)(UINTN)Candidate, (UINT32)FdtTotalSize (Candidate));
+        return Candidate;
+      }
+    }
+  }
+
+  Print (L"[LinuxLoader] S-Boot live DTB was not found at 0x%lx or in EFI configuration tables.\n",
+         SBOOT_LIVE_DTB_ADDR);
   return NULL;
 }
 
@@ -1297,6 +1350,7 @@ AllocateLinuxKernelImage (
   UINT64 RequiredImageSize;
   UINT64 AllocationSize;
   UINT64 KernelEntry;
+  UINT64 AlignedImageBase;
   UINTN AllocatedBytes;
   VOID *AllocationBuffer;
   UINT64 ImageCopySize;
@@ -1315,8 +1369,15 @@ AllocateLinuxKernelImage (
     return EFI_UNSUPPORTED;
   }
 
-  *TextOffset = Header->TextOffset;
+  // ARM64 Image.text_offset is the little-endian u64 at header offset 0x08.
+  CopyMem (
+    TextOffset,
+    (CONST UINT8 *)SourceImage + ARM64_IMAGE_TEXT_OFFSET_OFFSET,
+    sizeof (*TextOffset)
+    );
   *ImageSize = Header->ImageSize;
+  Print (L"[LinuxLoader] ARM64 Image header: text_offset@0x08=0x%lx image_size=0x%lx.\n",
+         *TextOffset, *ImageSize);
   if (*ImageSize == 0) {
     Print (L"[LinuxLoader] image_size=0 legacy Image cannot be safely sized for BSS.\n");
     return EFI_UNSUPPORTED;
@@ -1343,8 +1404,18 @@ AllocateLinuxKernelImage (
   }
 
   RequiredImageSize = *ImageSize;
-  KernelEntry = O1S_LINUX_KERNEL_BASE + *TextOffset;
-  if ((KernelEntry < O1S_LINUX_KERNEL_BASE) ||
+  AlignedImageBase = O1S_LINUX_KERNEL_BASE;
+  if ((AlignedImageBase & (ARM64_KERNEL_ALIGNMENT - 1)) != 0) {
+    Print (L"[LinuxLoader] Configured ARM64 Image base 0x%lx is not 2MiB-aligned.\n",
+           AlignedImageBase);
+    return EFI_UNSUPPORTED;
+  }
+
+  if (AlignedImageBase > MAX_UINT64 - *TextOffset) {
+    return EFI_BAD_BUFFER_SIZE;
+  }
+  KernelEntry = AlignedImageBase + *TextOffset;
+  if ((KernelEntry < AlignedImageBase) ||
       (KernelEntry > MAX_UINT64 - RequiredImageSize) ||
       (RequiredImageSize > MAX_UINT64 - (EFI_PAGE_SIZE - 1)))
   {
@@ -1357,8 +1428,7 @@ AllocateLinuxKernelImage (
   AllocationSize = (RequiredImageSize + EFI_PAGE_SIZE - 1) &
                    ~((UINT64)EFI_PAGE_SIZE - 1);
 
-  if ((O1S_LINUX_KERNEL_BASE & (ARM64_KERNEL_ALIGNMENT - 1)) != 0 ||
-      (KernelEntry < O1S_LINUX_SAFE_DRAM_BASE) ||
+  if ((KernelEntry < O1S_LINUX_SAFE_DRAM_BASE) ||
       (KernelEntry > MAX_UINT64 - AllocationSize) ||
       (KernelEntry + AllocationSize > O1S_LINUX_INITRD_BASE))
   {
@@ -1402,7 +1472,7 @@ AllocateLinuxKernelImage (
   }
 
   *KernelMemorySize = (UINTN)*ImageSize;
-  *KernelBase = O1S_LINUX_KERNEL_BASE;
+  *KernelBase = AlignedImageBase;
 
   Print (L"[LinuxLoader] Fixed kernel placement: KernelBase=0x%lx KernelEntry=0x%lx image_size=0x%lx allocation=0x%lx\n",
          *KernelBase, KernelEntry, *ImageSize, (UINT64)AllocatedBytes);
@@ -1833,6 +1903,148 @@ MergeMissingFdtNodeContent (
   return EFI_SUCCESS;
 }
 
+
+STATIC
+INT32
+FindFdtMemoryNode (
+  IN VOID  *Fdt
+  )
+{
+  INT32        Node;
+  INT32        NameLength;
+  INT32        DeviceTypeSize;
+  CONST CHAR8  *NodeName;
+  CONST CHAR8  *DeviceType;
+
+  if (Fdt == NULL) {
+    return -1;
+  }
+
+  for (Node = FdtFirstSubnode (Fdt, 0);
+       Node >= 0;
+       Node = FdtNextSubnode (Fdt, Node))
+  {
+    NameLength = 0;
+    NodeName = FdtGetName (Fdt, Node, &NameLength);
+    if ((NodeName != NULL) &&
+        ((AsciiStrCmp (NodeName, "memory") == 0) ||
+         ((NameLength >= 7) && (CompareMem (NodeName, "memory@", 7) == 0))))
+    {
+      return Node;
+    }
+
+    DeviceType = FdtGetProp (Fdt, Node, "device_type", &DeviceTypeSize);
+    if ((DeviceType != NULL) && (DeviceTypeSize == 7) &&
+        (CompareMem (DeviceType, "memory", 7) == 0))
+    {
+      return Node;
+    }
+  }
+
+  return -1;
+}
+
+STATIC
+EFI_STATUS
+MergeLiveFdtMemoryNode (
+  IN OUT VOID  *DestinationFdt,
+  IN     VOID  *LiveFdt
+  )
+{
+  INT32        LiveNode;
+  INT32        DestinationNode;
+  CONST CHAR8  *NodeName;
+  EFI_STATUS   Status;
+
+  LiveNode = FindFdtMemoryNode (LiveFdt);
+  if (LiveNode < 0) {
+    Print (L"[LinuxLoader] S-Boot live FDT has no memory or memory@... node.\n");
+    return EFI_NOT_FOUND;
+  }
+
+  NodeName = FdtGetName (LiveFdt, LiveNode, NULL);
+  if (NodeName == NULL) {
+    return EFI_COMPROMISED_DATA;
+  }
+
+  DestinationNode = FdtSubnodeOffset (DestinationFdt, 0, NodeName);
+  if (DestinationNode < 0) {
+    // vendor_boot can use a different unit-address suffix. Reuse its existing
+    // device_type="memory" node instead of creating a duplicate memory map.
+    DestinationNode = FindFdtMemoryNode (DestinationFdt);
+  }
+
+  if (DestinationNode < 0) {
+    DestinationNode = FdtAddSubnode (DestinationFdt, 0, NodeName);
+    if (DestinationNode < 0) {
+      Print (L"[LinuxLoader] Could not create S-Boot memory node %a (%d).\n",
+             NodeName, DestinationNode);
+      return EFI_DEVICE_ERROR;
+    }
+  }
+
+  Print (L"[LinuxLoader] Synchronizing S-Boot memory node /%a and its properties.\n",
+         NodeName);
+  Status = MergeMissingFdtNodeContent (
+             DestinationFdt, DestinationNode, LiveFdt, LiveNode, TRUE
+             );
+  if (EFI_ERROR (Status)) {
+    Print (L"[LinuxLoader] Failed to synchronize S-Boot memory node: %r\n", Status);
+  }
+
+  return Status;
+}
+
+STATIC
+EFI_STATUS
+MergeLiveFdtChosenBootargs (
+  IN OUT VOID  *DestinationFdt,
+  IN     VOID  *LiveFdt
+  )
+{
+  INT32       LiveChosen;
+  INT32       DestinationChosen;
+  INT32       BootargsSize;
+  CONST VOID  *LiveBootargs;
+
+  LiveChosen = FdtSubnodeOffset (LiveFdt, 0, "chosen");
+  if (LiveChosen < 0) {
+    Print (L"[LinuxLoader] S-Boot live FDT has no /chosen node; retaining vendor_boot chosen values.\n");
+    return EFI_SUCCESS;
+  }
+
+  LiveBootargs = FdtGetProp (LiveFdt, LiveChosen, "bootargs", &BootargsSize);
+  if ((LiveBootargs == NULL) || (BootargsSize <= 0)) {
+    Print (L"[LinuxLoader] S-Boot live FDT has no /chosen/bootargs property.\n");
+    return EFI_SUCCESS;
+  }
+
+  DestinationChosen = FdtSubnodeOffset (DestinationFdt, 0, "chosen");
+  if (DestinationChosen < 0) {
+    DestinationChosen = FdtAddSubnode (DestinationFdt, 0, "chosen");
+    if (DestinationChosen < 0) {
+      return EFI_DEVICE_ERROR;
+    }
+  }
+
+  if (FdtSetProp (
+        DestinationFdt,
+        DestinationChosen,
+        "bootargs",
+        LiveBootargs,
+        (UINT32)BootargsSize
+        ) != 0)
+  {
+    Print (L"[LinuxLoader] Failed to copy S-Boot /chosen/bootargs (%d bytes).\n",
+           BootargsSize);
+    return EFI_DEVICE_ERROR;
+  }
+
+  Print (L"[LinuxLoader] Copied S-Boot /chosen/bootargs (%d bytes) into the Linux handoff DTB.\n",
+         BootargsSize);
+  return EFI_SUCCESS;
+}
+
 STATIC
 EFI_STATUS
 MergeLiveFdtRootNode (
@@ -1918,6 +2130,7 @@ PrepareAndBootKernel (
   UINTN       NewFdtSize;
   UINTN       FdtBufferSize;
   UINTN       LiveFdtSize = 0;
+  UINTN       BaseFdtSize;
   VOID        *Fdt;
   BOOLEAN     OverlayApplied = FALSE;
   CONST CHAR8 *EffectiveDtbSource = DtbSource;
@@ -1935,6 +2148,15 @@ PrepareAndBootKernel (
   if ((RawFdt == NULL) || (FdtCheckHeader (RawFdt) != 0)) {
     Print (L"[LinuxLoader] Invalid input DTB.\n");
     return EFI_INVALID_PARAMETER;
+  }
+
+  LiveFdt = FindValidFdt (LiveFdt, SBOOT_LIVE_DTB_MAX);
+  if (LiveFdt == NULL) {
+    LiveFdt = LocateSbootLiveFdt ();
+  }
+  if (LiveFdt == NULL) {
+    Print (L"[LinuxLoader] Refusing Exynos 2100 handoff without S-Boot's runtime DTB and reserved-memory map.\n");
+    return EFI_NOT_FOUND;
   }
 
   RawFdtSize = FdtTotalSize (RawFdt);
@@ -1965,29 +2187,25 @@ PrepareAndBootKernel (
     }
   }
 
-  if ((LiveFdt != NULL) && (FdtCheckHeader (LiveFdt) == 0)) {
-    LiveFdtSize = FdtTotalSize (LiveFdt);
-    if ((LiveFdtSize < FDT_HEADER_SIZE) || (LiveFdtSize > SBOOT_LIVE_DTB_MAX)) {
-      LiveFdtSize = 0;
+  LiveFdtSize = FdtTotalSize (LiveFdt);
+  if ((LiveFdtSize < FDT_HEADER_SIZE) || (LiveFdtSize > SBOOT_LIVE_DTB_MAX)) {
+    Print (L"[LinuxLoader] S-Boot live FDT size is outside the reserved DTB window.\n");
+    return EFI_COMPROMISED_DATA;
+  }
+
+  BaseFdtSize = (LiveFdtSize > RawFdtSize) ? LiveFdtSize : RawFdtSize;
+  if (DtbOverlay != NULL) {
+    if ((BaseFdtSize > MAX_UINTN - OverlayFdtSize) ||
+        ((BaseFdtSize + OverlayFdtSize) > MAX_UINTN - FDT_OVERLAY_EXTRA_SPACE))
+    {
+      return EFI_BAD_BUFFER_SIZE;
     }
-  }
-
-  if ((RawFdtSize > MAX_UINTN - OverlayFdtSize) ||
-      (RawFdtSize + OverlayFdtSize > MAX_UINTN - FDT_OVERLAY_EXTRA_SPACE))
-  {
-    return EFI_BAD_BUFFER_SIZE;
-  }
-
-  NewFdtSize = (DtbOverlay != NULL) ?
-               (RawFdtSize + OverlayFdtSize + FDT_OVERLAY_EXTRA_SPACE) :
-               (RawFdtSize + FDT_EXTRA_SPACE);
-
-  // A live S-Boot FDT provides enough space for the fallback copy if overlay
-  // relocation or application fails after the working buffer is opened.
-  if ((DtbOverlay != NULL) && (LiveFdtSize > 0) &&
-      (NewFdtSize < LiveFdtSize + FDT_OVERLAY_EXTRA_SPACE))
-  {
-    NewFdtSize = LiveFdtSize + FDT_OVERLAY_EXTRA_SPACE;
+    NewFdtSize = BaseFdtSize + OverlayFdtSize + FDT_OVERLAY_EXTRA_SPACE;
+  } else {
+    if (BaseFdtSize > MAX_UINTN - FDT_EXTRA_SPACE) {
+      return EFI_BAD_BUFFER_SIZE;
+    }
+    NewFdtSize = BaseFdtSize + FDT_EXTRA_SPACE;
   }
 
   if ((NewFdtSize > 0x00200000U) || (NewFdtSize > MAX_INT32)) {
@@ -2141,25 +2359,32 @@ PrepareAndBootKernel (
   }
 #endif
 
-  if ((LiveFdt != NULL) && (FdtCheckHeader (LiveFdt) == 0)) {
-    Status = MergeLiveFdtRootNode (Fdt, LiveFdt, "memory", TRUE);
-    if (EFI_ERROR (Status)) {
-      return Status;
-    }
+  // Restore S-Boot's DRAM topology and secure carveouts before editing /chosen.
+  Status = MergeLiveFdtMemoryNode (Fdt, LiveFdt);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
 
-    Status = MergeLiveFdtRootNode (Fdt, LiveFdt, "reserved-memory", TRUE);
-    if (EFI_ERROR (Status)) {
-      return Status;
-    }
+  if (FdtSubnodeOffset (LiveFdt, 0, "reserved-memory") < 0) {
+    Print (L"[LinuxLoader] S-Boot live FDT has no /reserved-memory carveout node; refusing to boot.\n");
+    return EFI_NOT_FOUND;
+  }
+  Status = MergeLiveFdtRootNode (Fdt, LiveFdt, "reserved-memory", TRUE);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
 
-    Status = MergeLiveFdtRootNode (Fdt, LiveFdt, "chosen", FALSE);
-    if (EFI_ERROR (Status)) {
-      return Status;
-    }
+  Status = MergeLiveFdtRootNode (Fdt, LiveFdt, "chosen", FALSE);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+  Status = MergeLiveFdtChosenBootargs (Fdt, LiveFdt);
+  if (EFI_ERROR (Status)) {
+    return Status;
   }
 
   // Preserve S-Boot's runtime memory map and /reserved-memory (including ramoops).
-  if (FdtSubnodeOffset (Fdt, 0, "memory") < 0) {
+  if (FindFdtMemoryNode (Fdt) < 0) {
     Print (L"[LinuxLoader] /memory absent after overlay and S-Boot merge; synthesizing it from the UEFI memory map.\n");
     Status = PatchMemoryNodeFromUefiMap (Fdt);
     if (EFI_ERROR (Status)) {
@@ -2509,8 +2734,7 @@ BootFromAndroidBuffers (
   VOID  *VndrRdPtr = (UINT8 *)VndrPart + VndrRdOffset;
   VOID        *RawDtbPtr = NULL;
   UINTN       RawDtbAvailableSize = 0;
-  VOID        *LiveDtbPtr = (VOID *)(UINTN)SBOOT_LIVE_DTB_ADDR;
-  VOID        *ValidLiveDtbPtr = NULL;
+  VOID        *ValidLiveDtbPtr = LocateSbootLiveFdt ();
   CONST CHAR8 *DtbSource = NULL;
   UINT32      SelectedDtTableIndex = MAX_UINT32;
   VOID        *SelectedDtbo = NULL;
@@ -2519,6 +2743,9 @@ BootFromAndroidBuffers (
   CHAR8       DtboDiagnostic[384];
 
   ZeroMem (DtboDiagnostic, sizeof (DtboDiagnostic));
+  if (ValidLiveDtbPtr == NULL) {
+    Print (L"[LinuxLoader] S-Boot live DTB is unavailable; Exynos reserved-memory restoration will fail closed.\n");
+  }
 
   // Android vendor_boot v3/v4 places the DTB after the page-rounded header
   // and page-rounded vendor-ramdisk section. dtb_addr is a physical load
@@ -2533,7 +2760,6 @@ BootFromAndroidBuffers (
   } else if (IsAndroidDtTable ((UINT8 *)VndrPart + DtbOffset, VndrHdr->DtbSize)) {
     EFI_STATUS DtTableStatus;
 
-    ValidLiveDtbPtr = FindValidFdt (LiveDtbPtr, SBOOT_LIVE_DTB_MAX);
     DtTableStatus = SelectFdtFromAndroidDtTable (
                       "vendor_boot",
                       (UINT8 *)VndrPart + DtbOffset,
@@ -2578,10 +2804,6 @@ BootFromAndroidBuffers (
 #else
   {
     EFI_STATUS DtboStatus;
-
-    if (ValidLiveDtbPtr == NULL) {
-      ValidLiveDtbPtr = FindValidFdt (LiveDtbPtr, SBOOT_LIVE_DTB_MAX);
-    }
 
     if ((DtboPart == NULL) || (DtboPartSz < DT_TABLE_HEADER_MIN_SIZE)) {
       AsciiSPrint (DtboDiagnostic, sizeof (DtboDiagnostic),
