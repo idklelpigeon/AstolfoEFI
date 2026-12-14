@@ -2561,7 +2561,11 @@ BootFromAndroidBuffers (
     }
   } else {
     RawDtbPtr = FindValidFdt ((UINT8 *)VndrPart + DtbOffset, VndrHdr->DtbSize);
-    if (RawDtbPtr == NULL) {
+  }
+
+  // All vendor_boot DTB formats must produce a clean base before DTBO work.
+  // In particular, a failed DT_TABLE selection must not continue with NULL.
+  if (RawDtbPtr == NULL) {
     Print (L"[LinuxLoader] No clean vendor_boot base FDT is available for DTBO application; refusing to substitute the already-mutated S-Boot FDT.\n");
     return EFI_NOT_FOUND;
   }
@@ -2717,7 +2721,6 @@ BootFromAndroidBuffers (
            VendorDtbDiagnostic,
            DtboDiagnostic
            );
-}
 }
 
 STATIC
