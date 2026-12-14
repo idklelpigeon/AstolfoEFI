@@ -35,10 +35,13 @@ ASM_FUNC (Arm64LinuxBoot)
   dsb   sy
   isb
 
-  mrs   x5, CurrentEL
-  cmp   x5, #0x8
+  // CurrentEL[3:2] is the exception-level number. At EL1 (1 after the
+  // shift), control flow must never execute an EL2 system-register access.
+  mrs   x10, CurrentEL
+  lsr   x10, x10, #2
+  cmp   x10, #2
   b.eq  .Ldisable_el2
-  cmp   x5, #0x4
+  cmp   x10, #1
   b.eq  .Ldisable_el1
   b     .Lhalt
 
@@ -80,6 +83,9 @@ ASM_FUNC (Arm64LinuxBoot)
   isb
 
 .Lhandoff:
+  // Restore framebuffer base after x10 was used to inspect CurrentEL.
+  mov   x10, x2
+
   // The o1s display buffer is reserved DRAM marked WRITE_THROUGH in the map.
   // With SCTLR.M=0 and SCTLR.C=0 these are direct physical, uncached stores.
 #if LINUX_BOOT_DEBUG_FRAMEBUFFER
