@@ -35,7 +35,7 @@ GetFdtRejectionReason (
 #define SAMSUNG_DT_HEADER_SIZE   64
 #define FDT_EXTRA_SPACE                 0x3000U
 #define FDT_OVERLAY_EXTRA_SPACE          0x20000U
-#define SKIP_DTBO_APPLY                 0
+#define SKIP_DTBO_APPLY                 1
 #define SBOOT_LIVE_DTB_ADDR             0x9DE40000ULL
 #define SBOOT_LIVE_DTB_MAX              0x00100000U
 #define ARM64_IMAGE_HEADER_SIZE         64U
@@ -2566,6 +2566,10 @@ BootFromAndroidBuffers (
   VOID        *ValidLiveDtbPtr = NULL;
   CONST CHAR8 *DtbSource = NULL;
   UINT32      SelectedDtTableIndex = MAX_UINT32;
+  VOID        *MergedDtbBuffer = NULL;
+  UINTN       MergedDtbBufferSize = 0;
+  VOID        *MergedDtbPtr = NULL;
+  BOOLEAN     UseMergedDtb = FALSE;
   VOID        *SelectedDtbo = NULL;
   UINTN       SelectedDtboSize = 0;
   UINT32      SelectedDtboIndex = MAX_UINT32;
@@ -2608,55 +2612,89 @@ BootFromAndroidBuffers (
     RawDtbPtr = FindValidFdt ((UINT8 *)VndrPart + DtbOffset, VndrHdr->DtbSize);
   }
 
-  // All vendor_boot DTB formats must produce a clean base before DTBO work.
-  // In particular, a failed DT_TABLE selection must not continue with NULL.
+  if (RawDtbPtr != NULL) {
+    DtbSource = "vendor_boot base DTB";
+  }
+
+  // Prefer an already merged DTB exposed by any mounted EFI filesystem.
+  // This is useful for testing the handoff without applying Android DTBOs.
+  Status = ReadFileFromAnyFs (L"\\merged.dtb", &MergedDtbBuffer, &MergedDtbBufferSize);
+  if (!EFI_ERROR (Status)) {
+    MergedDtbPtr = FindValidFdt (MergedDtbBuffer, MergedDtbBufferSize);
+    if (MergedDtbPtr != NULL) {
+      RawDtbAvailableSize = MergedDtbBufferSize -
+                            (UINTN)((UINT8 *)MergedDtbPtr - (UINT8 *)MergedDtbBuffer);
+      RawDtbPtr = MergedDtbPtr;
+      DtbSource = "pre-merged \\merged.dtb";
+      UseMergedDtb = TRUE;
+      AsciiSPrint (VendorDtbDiagnostic, sizeof (VendorDtbDiagnostic),
+                   "pre-merged DTB loaded from EFI filesystem \\merged.dtb");
+      Print (L"[linuxloader] using pre-merged \\merged.dtb: slice=0x%lx totalsize=0x%x\n",
+             (UINT64)RawDtbAvailableSize, (UINT32)FdtTotalSize (RawDtbPtr));
+    } else {
+      Print (L"[linuxloader] ignoring invalid \\merged.dtb on EFI filesystem (size=0x%lx).\n",
+             (UINT64)MergedDtbBufferSize);
+    }
+  } else {
+    Print (L"[linuxloader] no optional \\merged.dtb on mounted EFI filesystems (%r).\n", Status);
+  }
+
+  // A pre-merged DTB can be used even when vendor_boot did not contain a valid base.
   if (RawDtbPtr == NULL) {
-    Print (L"[LinuxLoader] No clean vendor_boot base FDT is available for DTBO application; refusing to substitute the already-mutated S-Boot FDT.\n");
+    Print (L"[LinuxLoader] No clean vendor_boot base FDT or valid \\merged.dtb is available.\n");
     return EFI_NOT_FOUND;
   }
 
-  // Always apply the selected dtbo overlay to the clean vendor_boot base.
-  // The live S-Boot FDT is retained only as a fallback for an actual
-  // FdtOverlayApply() failure in PrepareAndBootKernel().
-  {
-    EFI_STATUS DtboStatus;
+  if (UseMergedDtb) {
+    AsciiSPrint (DtboDiagnostic, sizeof (DtboDiagnostic),
+                 "using pre-merged \\merged.dtb; runtime DTBO application bypassed");
+  } else {
+#if SKIP_DTBO_APPLY
+    AsciiSPrint (DtboDiagnostic, sizeof (DtboDiagnostic),
+                 "runtime DTBO application skipped by SKIP_DTBO_APPLY=1 test mode");
+    Print (L"[linuxloader] skipping dtbo apply (test mode)\n");
+#else
+    {
+      EFI_STATUS DtboStatus;
 
-    if (ValidLiveDtbPtr == NULL) {
-      ValidLiveDtbPtr = FindValidFdt (LiveDtbPtr, SBOOT_LIVE_DTB_MAX);
+      if (ValidLiveDtbPtr == NULL) {
+        ValidLiveDtbPtr = FindValidFdt (LiveDtbPtr, SBOOT_LIVE_DTB_MAX);
+      }
+
+      if ((DtboPart == NULL) || (DtboPartSz < DT_TABLE_HEADER_MIN_SIZE)) {
+        AsciiSPrint (DtboDiagnostic, sizeof (DtboDiagnostic),
+                     "dtbo partition unavailable; clean vendor_boot base cannot be merged");
+        DtboStatus = EFI_NOT_FOUND;
+      } else if (!IsAndroidDtTable (DtboPart, DtboPartSz)) {
+        AsciiSPrint (DtboDiagnostic, sizeof (DtboDiagnostic),
+                     "dtbo partition does not start with Android DT_TABLE magic");
+        DtboStatus = EFI_UNSUPPORTED;
+      } else {
+        Print (L"[LinuxLoader] Parsing dtbo partition DT_TABLE (partition_bytes=0x%lx).\n",
+               (UINT64)DtboPartSz);
+        DtboStatus = SelectFdtFromAndroidDtTable (
+                       "dtbo",
+                       DtboPart,
+                       DtboPartSz,
+                       ValidLiveDtbPtr,
+                       &SelectedDtbo,
+                       &SelectedDtboSize,
+                       &SelectedDtboIndex,
+                       DtboDiagnostic,
+                       sizeof (DtboDiagnostic)
+                       );
+      }
+
+      if (EFI_ERROR (DtboStatus) || (SelectedDtbo == NULL)) {
+        Print (L"[LinuxLoader] DTBO selection failed (%a, %r); refusing to boot an unmerged vendor_boot base.\n",
+               DtboDiagnostic, DtboStatus);
+        return EFI_ERROR (DtboStatus) ? DtboStatus : EFI_NOT_FOUND;
+      }
+
+      Print (L"[LinuxLoader] Selected o1s DTBO index=%u slice_size=0x%lx; applying to clean vendor_boot base DTB.\n",
+             SelectedDtboIndex, (UINT64)SelectedDtboSize);
     }
-
-    if ((DtboPart == NULL) || (DtboPartSz < DT_TABLE_HEADER_MIN_SIZE)) {
-      AsciiSPrint (DtboDiagnostic, sizeof (DtboDiagnostic),
-                   "dtbo partition unavailable; clean vendor_boot base cannot be merged");
-      DtboStatus = EFI_NOT_FOUND;
-    } else if (!IsAndroidDtTable (DtboPart, DtboPartSz)) {
-      AsciiSPrint (DtboDiagnostic, sizeof (DtboDiagnostic),
-                   "dtbo partition does not start with Android DT_TABLE magic");
-      DtboStatus = EFI_UNSUPPORTED;
-    } else {
-      Print (L"[LinuxLoader] Parsing dtbo partition DT_TABLE (partition_bytes=0x%lx).\n",
-             (UINT64)DtboPartSz);
-      DtboStatus = SelectFdtFromAndroidDtTable (
-                     "dtbo",
-                     DtboPart,
-                     DtboPartSz,
-                     ValidLiveDtbPtr,
-                     &SelectedDtbo,
-                     &SelectedDtboSize,
-                     &SelectedDtboIndex,
-                     DtboDiagnostic,
-                     sizeof (DtboDiagnostic)
-                     );
-    }
-
-    if (EFI_ERROR (DtboStatus) || (SelectedDtbo == NULL)) {
-      Print (L"[LinuxLoader] DTBO selection failed (%a, %r); refusing to boot an unmerged vendor_boot base.\n",
-             DtboDiagnostic, DtboStatus);
-      return EFI_ERROR (DtboStatus) ? DtboStatus : EFI_NOT_FOUND;
-    }
-
-    Print (L"[LinuxLoader] Selected o1s DTBO index=%u slice_size=0x%lx; applying to clean vendor_boot base DTB.\n",
-           SelectedDtboIndex, (UINT64)SelectedDtboSize);
+#endif
   }
 
   if ((UINTN)VndrHdr->VendorRamdiskSize > MAX_UINTN - (UINTN)BootHdr->RamdiskSize) {
@@ -2831,6 +2869,9 @@ RunLoader (
     }
   }
 
+#if SKIP_DTBO_APPLY
+  Print (L"[linuxloader] skipping dtbo partition read (SKIP_DTBO_APPLY=1)\n");
+#else
   Status = ReadGptPartition (L"dtbo", 64 * SIZE_1MB, &DtboPart, &DtboPartSz);
   if (EFI_ERROR (Status)) {
     DtboPart = NULL;
@@ -2840,6 +2881,8 @@ RunLoader (
   } else {
     Print (L"[LinuxLoader] Read dtbo GPT partition: 0x%lx bytes.\n", (UINT64)DtboPartSz);
   }
+
+#endif
 
   // 2. Check FAT32 / USB for \EFI\Linux\boot.img
   if (!EFI_ERROR (ReadFileFromAnyFs (L"\\EFI\\Linux\\boot.img", &BootPart, &BootPartSz))) {
