@@ -1074,6 +1074,7 @@ BootFromAndroidBuffers (
   IN UINTN  VndrPartSz
   )
 {
+  EFI_STATUS         Status;
   BOOT_IMG_HDR_V3    *BootHdr = (BOOT_IMG_HDR_V3 *)BootPart;
   VENDOR_BOOT_HDR_V3 *VndrHdr = (VENDOR_BOOT_HDR_V3 *)VndrPart;
   VENDOR_BOOT_HDR_V4 *VndrHdrV4 = (VENDOR_BOOT_HDR_V4 *)VndrPart;
