@@ -740,22 +740,28 @@ AllocateLinuxKernelImage (
   }
 
   RequiredImageSize = *ImageSize;
-  AllocationSize = *TextOffset + RequiredImageSize;
-  if (AllocationSize > MAX_UINT64 - (EFI_PAGE_SIZE - 1)) {
+  KernelEntry = O1S_LINUX_KERNEL_BASE + *TextOffset;
+  if ((KernelEntry < O1S_LINUX_KERNEL_BASE) ||
+      (KernelEntry > MAX_UINT64 - RequiredImageSize) ||
+      (RequiredImageSize > MAX_UINT64 - (EFI_PAGE_SIZE - 1)))
+  {
     return EFI_BAD_BUFFER_SIZE;
   }
-  AllocationSize = (AllocationSize + EFI_PAGE_SIZE - 1) &
+
+  // Allocate only the actual Image range at KernelEntry. KernelBase remains
+  // the 2MiB-aligned ARM64 Image base used to derive KernelEntry; the
+  // text_offset prefix is deliberately left unallocated and untouched.
+  AllocationSize = (RequiredImageSize + EFI_PAGE_SIZE - 1) &
                    ~((UINT64)EFI_PAGE_SIZE - 1);
 
   if ((O1S_LINUX_KERNEL_BASE & (ARM64_KERNEL_ALIGNMENT - 1)) != 0 ||
-      (AllocationSize > (O1S_LINUX_INITRD_BASE - O1S_LINUX_KERNEL_BASE)) ||
-      (O1S_LINUX_KERNEL_BASE > MAX_UINT64 - AllocationSize))
+      (KernelEntry > MAX_UINT64 - AllocationSize) ||
+      (KernelEntry + AllocationSize > O1S_LINUX_INITRD_BASE))
   {
     Print (L"[LinuxLoader] Kernel Image does not fit before the fixed initrd slot.\n");
     return EFI_OUT_OF_RESOURCES;
   }
 
-  KernelEntry = O1S_LINUX_KERNEL_BASE + *TextOffset;
   if ((Header->Flags & BIT3) != 0 &&
       ((KernelEntry >= ARM64_PHYSICAL_ADDRESS_LIMIT) ||
        (RequiredImageSize > ARM64_PHYSICAL_ADDRESS_LIMIT - KernelEntry)))
@@ -765,7 +771,7 @@ AllocateLinuxKernelImage (
   }
 
   Status = AllocateFixedConventionalPages (
-             O1S_LINUX_KERNEL_BASE,
+             KernelEntry,
              (UINTN)AllocationSize,
              &AllocationBuffer,
              &AllocatedBytes
@@ -776,7 +782,7 @@ AllocateLinuxKernelImage (
     return Status;
   }
 
-  *KernelImage = (UINT8 *)AllocationBuffer + (UINTN)*TextOffset;
+  *KernelImage = AllocationBuffer;
   ImageCopySize = (SourceSize < RequiredImageSize) ? SourceSize : RequiredImageSize;
 
   // Deliberately do not copy, zero, or cache-maintain [KernelBase, KernelEntry).
@@ -796,6 +802,8 @@ AllocateLinuxKernelImage (
 
   Print (L"[LinuxLoader] Fixed kernel placement: KernelBase=0x%lx KernelEntry=0x%lx image_size=0x%lx allocation=0x%lx\n",
          *KernelBase, KernelEntry, *ImageSize, (UINT64)AllocatedBytes);
+  Print (L"[LinuxLoader] text_offset prefix [0x%lx,0x%lx) was not allocated or touched by LinuxLoader.\n",
+         *KernelBase, KernelEntry);
   Print (L"[LinuxLoader] Kernel write/cache range: [0x%lx,0x%lx)\n",
          KernelEntry, KernelEntry + *ImageSize);
   return EFI_SUCCESS;
