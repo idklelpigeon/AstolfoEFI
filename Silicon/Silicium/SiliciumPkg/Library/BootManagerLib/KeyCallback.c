@@ -18,14 +18,20 @@
 STATIC EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL *mSimpleInExProtocol    = NULL;
 STATIC VOID                              *mVolumeUpNotifyHandle   = NULL;
 STATIC VOID                              *mVolumeDownNotifyHandle = NULL;
-STATIC BOOLEAN                            mEnterBootManager       = FALSE;
-
 EFI_STATUS
 EFIAPI
 KeyNotify (IN EFI_KEY_DATA *KeyData)
 {
-  // Toggle Boot Manager Flag
-  mEnterBootManager = TRUE;
+  if (KeyData == NULL) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  // Keep Volume Up and Volume Down as separate menu requests.
+  if (KeyData->Key.ScanCode == SCAN_UP) {
+    mEnterUefiMenu = TRUE;
+  } else if (KeyData->Key.ScanCode == SCAN_DOWN) {
+    mEnterBootManager = TRUE;
+  }
 
   return EFI_SUCCESS;
 }
@@ -162,9 +168,3 @@ UnregisterKeyCallback ()
   }
 }
 
-BOOLEAN
-EnterBootManager ()
-{
-  // Pass Boot Manager Flag
-  return mEnterBootManager;
-}

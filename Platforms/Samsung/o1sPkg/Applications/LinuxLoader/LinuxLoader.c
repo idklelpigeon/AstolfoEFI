@@ -23,6 +23,8 @@
 #define ARM64_IMAGE_MAGIC        0x644d5241U
 #define SAMSUNG_DT_HEADER_SIZE   64
 #define FDT_EXTRA_SPACE          0x3000
+#define SBOOT_LIVE_DTB_ADDR      0x9DE40000ULL
+#define SBOOT_LIVE_DTB_MAX       0x00100000U
 
 #pragma pack(1)
 typedef struct {
@@ -387,10 +389,13 @@ PrepareAndBootKernel (
     return EFI_INVALID_PARAMETER;
   }
 
-  Status = PatchMemoryNodeFromUefiMap (Fdt);
-  if (EFI_ERROR (Status)) {
-    Print (L"[LinuxLoader] Failed to patch /memory node: %r\n", Status);
-    return Status;
+  // Preserve S-Boot's runtime memory map when the input DTB already has /memory.
+  if (FdtSubnodeOffset (Fdt, 0, "memory") < 0) {
+    Status = PatchMemoryNodeFromUefiMap (Fdt);
+    if (EFI_ERROR (Status)) {
+      Print (L"[LinuxLoader] Failed to patch /memory node: %r\n", Status);
+      return Status;
+    }
   }
 
   INTN Chosen = FdtSubnodeOffset (Fdt, 0, "chosen");
@@ -536,10 +541,21 @@ BootFromAndroidBuffers (
   UINTN VndrRdOffset = ALIGN_VALUE (VndrHdr->HeaderSize, VndrPageSize);
   UINTN DtbOffset    = VndrRdOffset + ALIGN_VALUE (VndrHdr->VendorRamdiskSize, VndrPageSize);
 
-  VOID  *KernelPtr   = (UINT8 *)BootPart + KernelOffset;
-  VOID  *BootRdPtr   = (UINT8 *)BootPart + BootRdOffset;
-  VOID  *VndrRdPtr   = (UINT8 *)VndrPart + VndrRdOffset;
-  VOID  *RawDtbPtr   = FindValidFdt ((UINT8 *)VndrPart + DtbOffset, VndrHdr->DtbSize);
+  VOID  *KernelPtr = (UINT8 *)BootPart + KernelOffset;
+  VOID  *BootRdPtr = (UINT8 *)BootPart + BootRdOffset;
+  VOID  *VndrRdPtr = (UINT8 *)VndrPart + VndrRdOffset;
+  VOID  *RawDtbPtr = NULL;
+  VOID  *LiveDtbPtr = (VOID *)(UINTN)SBOOT_LIVE_DTB_ADDR;
+
+  // Prefer S-Boot's live DTB, but never read beyond the reserved 1 MiB copy.
+  if ((FdtCheckHeader (LiveDtbPtr) == 0) &&
+      (FdtTotalSize (LiveDtbPtr) <= SBOOT_LIVE_DTB_MAX))
+  {
+    RawDtbPtr = LiveDtbPtr;
+    Print (L"[LinuxLoader] Using S-Boot live DTB at 0x9DE40000\n");
+  } else {
+    RawDtbPtr = FindValidFdt ((UINT8 *)VndrPart + DtbOffset, VndrHdr->DtbSize);
+  }
 
   if (RawDtbPtr == NULL) {
     Print (L"[LinuxLoader] No valid FDT found in vendor_boot DTB section!\n");

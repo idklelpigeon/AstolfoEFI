@@ -34,12 +34,11 @@
 //
 // Global Variables
 //
-STATIC UINTN XPos = 0;
-STATIC UINTN YPos = 0;
-
-STATIC BOOLEAN mForceBootManager = FALSE;
-STATIC BOOLEAN mGpa0RegistersLogged = FALSE;
-STATIC BOOLEAN mForceBootManagerStatusPrinted = FALSE;
+BOOLEAN       mEnterUefiMenu          = FALSE;
+BOOLEAN       mEnterBootManager       = FALSE;
+STATIC BOOLEAN mPowerKeyTriggered     = FALSE;
+STATIC BOOLEAN mTriggerMessagePrinted = FALSE;
+STATIC BOOLEAN mGpa0RegistersLogged   = FALSE;
 
 STATIC EFI_GUID mPlatformBootManagerProtocolGuid = {
   0xaa17add4, 0x756c, 0x460d, { 0x94, 0xb8, 0x43, 0x88, 0xd7, 0xfb, 0x3e, 0x24 }
@@ -51,48 +50,99 @@ STATIC EFI_GUID mPlatformBootManagerProtocolGuid = {
 STATIC CONST CHAR8 *ComboMessage = "[Volume Up] Boot Manager";
 
 STATIC
+VOID
+PrintCenteredConsoleMessage (
+  IN CONST CHAR16 *Message
+  )
+{
+  EFI_STATUS Status;
+  UINTN      Columns;
+  UINTN      Rows;
+  UINTN      Length;
+  UINTN      Column;
+  UINTN      Row;
+  UINTN      Index;
+
+  if ((gST->ConOut == NULL) || (Message == NULL)) {
+    return;
+  }
+
+  Columns = 0;
+  Rows    = 0;
+  Status  = gST->ConOut->QueryMode (
+                           gST->ConOut,
+                           gST->ConOut->Mode->Mode,
+                           &Columns,
+                           &Rows
+                           );
+  if (EFI_ERROR (Status) || (Columns == 0) || (Rows == 0)) {
+    return;
+  }
+
+  Length = StrLen (Message);
+  Column = (Length < Columns) ? ((Columns - Length) / 2) : 0;
+  Row    = (Rows > 1) ? (Rows - 2) : 0;
+
+  gST->ConOut->SetAttribute (gST->ConOut, EFI_WHITE | EFI_BACKGROUND_BLACK);
+  gST->ConOut->SetCursorPosition (gST->ConOut, 0, Row);
+
+  // Clear the previous prompt/status text on this row.
+  for (Index = 0; Index < Columns; Index++) {
+    gST->ConOut->OutputString (gST->ConOut, L" ");
+  }
+
+  gST->ConOut->SetCursorPosition (gST->ConOut, Column, Row);
+  gST->ConOut->OutputString (gST->ConOut, (CHAR16 *)Message);
+}
+
+STATIC
 BOOLEAN
 PollBootManagerTriggerKeys (
   VOID
   )
 {
-  EFI_INPUT_KEY  Key;
-  UINT32         Gpa0Dat;
-  UINT32         PowerDat;
-  BOOLEAN        Triggered;
+  EFI_INPUT_KEY Key;
+  UINT32        Gpa0Dat;
+  UINT32        PowerDat;
 
-  Triggered = FALSE;
-
-  // Drain queued console keystrokes while remembering any Boot Manager trigger.
+  // Drain queued console input, mapping each scan code independently.
   if (gST->ConIn != NULL) {
     while (!EFI_ERROR (gST->ConIn->ReadKeyStroke (gST->ConIn, &Key))) {
-      if ((Key.ScanCode == SCAN_UP) ||
-          (Key.ScanCode == SCAN_DOWN) ||
-          (Key.UnicodeChar == CHAR_CARRIAGE_RETURN)) {
-        Triggered = TRUE;
+      if (Key.ScanCode == SCAN_UP) {
+        mEnterUefiMenu = TRUE;
+      } else if (Key.ScanCode == SCAN_DOWN) {
+        mEnterBootManager = TRUE;
+      } else if (Key.UnicodeChar == CHAR_CARRIAGE_RETURN) {
+        // Preserve the existing Power/Enter shortcut as a Boot Manager request.
+        mEnterBootManager   = TRUE;
+        mPowerKeyTriggered = TRUE;
       }
     }
   }
 
-  // Poll active-low Volume Up and Volume Down inputs on GPA0.
+  // Poll active-low GPA0 inputs separately: bit 3 is Volume Up, bit 4 is Volume Down.
   Gpa0Dat = MmioRead32 (0x14EC0004ULL);
   if ((Gpa0Dat != 0x00000000) && (Gpa0Dat != 0xFFFFFFFF)) {
-    if (((Gpa0Dat & (1U << 3)) == 0) || ((Gpa0Dat & (1U << 4)) == 0)) {
-      Triggered = TRUE;
+    if ((Gpa0Dat & (1U << 3)) == 0) {
+      mEnterUefiMenu = TRUE;
+    }
+
+    if ((Gpa0Dat & (1U << 4)) == 0) {
+      mEnterBootManager = TRUE;
     }
   }
 
-  // Poll the active-low Power key input.
+  // Keep the active-low Power key mapped to the Boot Manager list.
   PowerDat = MmioRead32 (0x15850044ULL);
-  if ((PowerDat != 0x00000000) && (PowerDat != 0xFFFFFFFF)) {
-    if ((PowerDat & 0x1U) == 0) {
-      Triggered = TRUE;
-    }
+  if ((PowerDat != 0x00000000) && (PowerDat != 0xFFFFFFFF) &&
+      ((PowerDat & 0x1U) == 0))
+  {
+    mEnterBootManager   = TRUE;
+    mPowerKeyTriggered = TRUE;
   }
 
-  return Triggered;
+  return (BOOLEAN)(mEnterUefiMenu || mEnterBootManager);
 }
-
 
 STATIC CONST EFI_GUID mUiAppFileGuid = {
   0x462CAA21,
@@ -101,10 +151,20 @@ STATIC CONST EFI_GUID mUiAppFileGuid = {
   { 0x83, 0x6E, 0x8A, 0xB6, 0xF4, 0x66, 0x23, 0x31 }
 };
 
+// BootManagerMenuApp's FILE_GUID from Mu_Basecore/MdeModulePkg/Application/BootManagerMenuApp.inf.
+STATIC CONST EFI_GUID mBootManagerMenuAppFileGuid = {
+  0xEEC25BDC,
+  0x67F2,
+  0x4D95,
+  { 0xB1, 0xD5, 0xF8, 0x1B, 0x20, 0x39, 0xD1, 0x1D }
+};
+
 STATIC
 EFI_STATUS
-BuildBootManagerLoadOptionFromFv (
-  IN OUT EFI_BOOT_MANAGER_LOAD_OPTION *LoadOption
+BuildFvLoadOptionFromGuid (
+  IN  CONST EFI_GUID *FileGuid,
+  IN  CONST CHAR16   *Description,
+  OUT EFI_BOOT_MANAGER_LOAD_OPTION *LoadOption
   )
 {
   EFI_STATUS                        Status;
@@ -112,23 +172,17 @@ BuildBootManagerLoadOptionFromFv (
   UINTN                             FvHandleCount;
   UINTN                             Index;
   EFI_FIRMWARE_VOLUME2_PROTOCOL     *Fv;
-  EFI_GUID                          *UiAppFileGuid;
   VOID                              *ImageBuffer;
   UINTN                             ImageSize;
   UINT32                            AuthenticationStatus;
   MEDIA_FW_VOL_FILEPATH_DEVICE_PATH FileNode;
   EFI_DEVICE_PATH_PROTOCOL          *DevicePath;
 
-  if (LoadOption == NULL) {
+  if ((FileGuid == NULL) || (Description == NULL) || (LoadOption == NULL)) {
     return EFI_INVALID_PARAMETER;
   }
 
-  //
-  // Prefer the platform PCD, retaining the upstream UiApp FILE_GUID as a
-  // fallback in case the PCD is not available in this build.
-  //
-  UiAppFileGuid = (EFI_GUID *)&mUiAppFileGuid;
-
+  SetMem (LoadOption, sizeof (*LoadOption), 0);
   FvHandleBuffer = NULL;
   FvHandleCount  = 0;
   Status = gBS->LocateHandleBuffer (
@@ -154,16 +208,13 @@ BuildBootManagerLoadOptionFromFv (
       continue;
     }
 
-    //
-    // Verify this volume contains the UiApp executable before constructing
-    // a device path rooted at this exact firmware-volume handle.
-    //
+    // Verify this volume contains the requested application before building its path.
     ImageBuffer          = NULL;
     ImageSize            = 0;
     AuthenticationStatus = 0;
     Status = Fv->ReadSection (
                    Fv,
-                   UiAppFileGuid,
+                   (EFI_GUID *)FileGuid,
                    EFI_SECTION_PE32,
                    0,
                    &ImageBuffer,
@@ -182,7 +233,7 @@ BuildBootManagerLoadOptionFromFv (
       FreePool (ImageBuffer);
     }
 
-    EfiInitializeFwVolDevicepathNode (&FileNode, UiAppFileGuid);
+    EfiInitializeFwVolDevicepathNode (&FileNode, (EFI_GUID *)FileGuid);
     DevicePath = AppendDevicePathNode (
                    DevicePathFromHandle (FvHandleBuffer[Index]),
                    (EFI_DEVICE_PATH_PROTOCOL *)&FileNode
@@ -197,7 +248,7 @@ BuildBootManagerLoadOptionFromFv (
                LoadOptionNumberUnassigned,
                LoadOptionTypeBoot,
                LOAD_OPTION_CATEGORY_APP | LOAD_OPTION_ACTIVE | LOAD_OPTION_HIDDEN,
-               L"Boot Manager",
+               (CHAR16 *)Description,
                DevicePath,
                NULL,
                0
@@ -342,7 +393,7 @@ RegisterFvUiAppBootOption (
   UINTN                        Index;
 
   // Locate UiApp in a firmware volume and build its FV-backed load option.
-  Status = BuildBootManagerLoadOptionFromFv (&NewOption);
+  Status = BuildFvLoadOptionFromGuid (&mUiAppFileGuid, L"Boot Manager", &NewOption);
   if (EFI_ERROR (Status)) {
     DEBUG ((EFI_D_ERROR, "[o1s] Failed to create UiApp boot option: %r\n", Status));
     return;
@@ -497,17 +548,17 @@ PlatformBootManagerAfterConsole ()
     DEBUG ((EFI_D_ERROR, "%a: Failed to Display Boot Logo! Status = %r\n", __FUNCTION__, Status));
   }
 
-  // Register the Volume-Up Boot Manager callback.
+  mEnterUefiMenu          = FALSE;
+  mEnterBootManager       = FALSE;
+  mPowerKeyTriggered     = FALSE;
+  mTriggerMessagePrinted = FALSE;
+
+  PrintCenteredConsoleMessage (L"Volume Up: UEFI Menu   |   Volume Down: Boot Manager");
+
+  // Register independent Volume Up and Volume Down key notifications.
   Status = RegisterKeyCallback ((EFI_DEVICE_PATH_PROTOCOL *)&KeypadDevicePath);
-
-  if (!EFI_ERROR (Status) && GopProtocol != NULL) {
-    // Set Screen Resolution
-    UINT32 ScreenWidth  = GopProtocol->Mode->Info->HorizontalResolution;
-    UINT32 ScreenHeight = GopProtocol->Mode->Info->VerticalResolution;
-
-    // Set Combo Message Position
-    XPos = (ScreenWidth - AsciiStrLen (ComboMessage) * EFI_GLYPH_WIDTH) / 2;
-    YPos = ScreenHeight * 48 / 50;
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR, "[o1s] Failed to register volume-key callbacks: %r\n", Status));
   }
 
   // Execute Secondary After Console
@@ -551,33 +602,48 @@ PlatformBootManagerPriorityBoot (IN OUT UINT16 **BootNext)
 {
   EFI_STATUS                   Status;
   EFI_BOOT_MANAGER_LOAD_OPTION LoadOption;
-  BOOLEAN                      BootManagerFlag;
+  CONST EFI_GUID              *TargetFileGuid;
+  CONST CHAR16                *TargetDescription;
 
-  // Poll queued console input and physical keys before unregistering the callback.
-  if (PollBootManagerTriggerKeys ()) {
-    mForceBootManager = TRUE;
-  }
-
-  // Unregister Key Callback
+  // Catch queued input and direct GPIO presses before unregistering notifications.
+  PollBootManagerTriggerKeys ();
   UnregisterKeyCallback ();
 
-  // Get Boot Manager Flag (Volume Up, Volume Down, or Power)
-  BootManagerFlag = (EnterBootManager () || mForceBootManager);
-  if (BootManagerFlag == FALSE) {
+  // Volume Up has priority if both keys are observed in the same polling window.
+  if (mEnterUefiMenu) {
+    TargetFileGuid    = &mUiAppFileGuid;
+    TargetDescription = L"UEFI Menu";
+    if (!mTriggerMessagePrinted) {
+      PrintCenteredConsoleMessage (L">> Volume Up pressed: UEFI Menu selected");
+      mTriggerMessagePrinted = TRUE;
+    }
+  } else if (mEnterBootManager) {
+    TargetFileGuid    = &mBootManagerMenuAppFileGuid;
+    TargetDescription = L"Boot Manager";
+    if (!mTriggerMessagePrinted) {
+      if (mPowerKeyTriggered) {
+        PrintCenteredConsoleMessage (L">> Power pressed: Boot Manager selected");
+      } else {
+        PrintCenteredConsoleMessage (L">> Volume Down pressed: Boot Manager selected");
+      }
+
+      mTriggerMessagePrinted = TRUE;
+    }
+  } else {
     return;
   }
 
-  // Launch UiApp only when an explicit Boot Manager trigger was received.
-  LoadOption.Status = EFI_SUCCESS;
-  Status = BuildBootManagerLoadOptionFromFv (&LoadOption);
+  Status = BuildFvLoadOptionFromGuid (TargetFileGuid, TargetDescription, &LoadOption);
   if (EFI_ERROR (Status)) {
-    DEBUG ((EFI_D_ERROR, "[o1s] Failed to locate UiApp for key-triggered launch: %r\n", Status));
+    DEBUG ((EFI_D_ERROR, "[o1s] Failed to locate %s application in the firmware volume: %r\n", TargetDescription, Status));
     return;
   }
 
+  // EfiBootManagerInitializeLoadOption was given NULL/0 LoadOptions: UiApp starts at FrontPage.
+  LoadOption.Status = EFI_SUCCESS;
   EfiBootManagerBoot (&LoadOption);
   if (EFI_ERROR (LoadOption.Status)) {
-    DEBUG ((EFI_D_ERROR, "[o1s] Key-triggered UiApp launch failed: %r\n", LoadOption.Status));
+    DEBUG ((EFI_D_ERROR, "[o1s] %s launch failed: %r\n", TargetDescription, LoadOption.Status));
   }
 
   EfiBootManagerFreeLoadOption (&LoadOption);
@@ -587,46 +653,24 @@ VOID
 EFIAPI
 PlatformBootManagerWaitCallback (IN UINT16 TimeoutRemain)
 {
-  EFI_GRAPHICS_OUTPUT_BLT_PIXEL Color;
+  (VOID)TimeoutRemain;
 
-  if (PollBootManagerTriggerKeys ()) {
-    mForceBootManager = TRUE;
-  }
+  PollBootManagerTriggerKeys ();
 
-  // Keep the selection visible as soon as a key latches Boot Manager.
-  if (mForceBootManager) {
-    Color.Red = Color.Green = Color.Blue = 0xFF;
-    if ((XPos != 0) || (YPos != 0)) {
-      AsciiPrintXY (XPos, YPos, &Color, NULL, "[Boot Manager Selected]");
-      mForceBootManagerStatusPrinted = TRUE;
-    } else if (!mForceBootManagerStatusPrinted) {
-      Print (L"[Boot Manager Selected]\n");
-      mForceBootManagerStatusPrinted = TRUE;
+  if (mEnterUefiMenu && !mTriggerMessagePrinted) {
+    PrintCenteredConsoleMessage (L">> Volume Up pressed: UEFI Menu selected");
+    mTriggerMessagePrinted = TRUE;
+  } else if (mEnterBootManager && !mTriggerMessagePrinted) {
+    if (mPowerKeyTriggered) {
+      PrintCenteredConsoleMessage (L">> Power pressed: Boot Manager selected");
+    } else {
+      PrintCenteredConsoleMessage (L">> Volume Down pressed: Boot Manager selected");
     }
 
-    return;
-  }
-
-  // Verify Combo Message Position only after polling input.
-  if (XPos == 0 && YPos == 0) {
-    return;
-  }
-
-  // Get Timeout Time
-  UINT16 Timeout = PcdGet16 (PcdPlatformBootTimeOut);
-
-  // Check Remaining Timeout
-  if (TimeoutRemain == Timeout || TimeoutRemain == 0) {
-    // Set Draw Color
-    UINT8 DrawColor = (TimeoutRemain == Timeout) ? 0xFF : 0x00;
-
-    // Set GOP Draw Color
-    Color.Red = Color.Green = Color.Blue = DrawColor;
-
-    // Print Combo Message
-    AsciiPrintXY (XPos, YPos, &Color, NULL, ComboMessage);
+    mTriggerMessagePrinted = TRUE;
   }
 }
+
 VOID
 EFIAPI
 PlatformBootManagerUnableToBoot ()

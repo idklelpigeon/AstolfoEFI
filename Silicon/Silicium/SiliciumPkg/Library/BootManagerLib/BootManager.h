@@ -7,7 +7,7 @@ RegisterKeyCallback (IN EFI_DEVICE_PATH_PROTOCOL *DevicePath);
 VOID
 UnregisterKeyCallback ();
 
-BOOLEAN
-EnterBootManager ();
+extern BOOLEAN mEnterUefiMenu;
+extern BOOLEAN mEnterBootManager;
 
 #endif /* _PLATFORM_BOOT_MANAGER_H_ */
