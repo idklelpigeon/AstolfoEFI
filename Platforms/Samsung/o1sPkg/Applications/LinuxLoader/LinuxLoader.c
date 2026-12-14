@@ -1665,24 +1665,33 @@ MergeMissingFdtNodeContent (
   INT32 PropertySize;
   INT32 SourceChild;
   INT32 DestinationChild;
-  CONST CHAR8 *PropertyName;
-  CONST CHAR8 *ChildName;
-  CONST VOID  *PropertyValue;
-  EFI_STATUS  Status;
+  CONST CHAR8       *PropertyName;
+  CONST CHAR8       *ChildName;
+  CONST VOID        *PropertyValue;
+  CONST FDT_PROPERTY *Property;
+  EFI_STATUS        Status;
 
   for (PropertyOffset = FdtFirstPropertyOffset (SourceFdt, SourceNode);
        PropertyOffset >= 0;
        PropertyOffset = FdtNextPropertyOffset (SourceFdt, PropertyOffset))
   {
-    PropertyName = NULL;
     PropertySize = 0;
-    PropertyValue = FdtGetPropertyValueByOffset (
-                      SourceFdt,
-                      PropertyOffset,
-                      &PropertyName,
-                      &PropertySize
-                      );
-    if ((PropertyName == NULL) || (PropertySize < 0) ||
+    Property = FdtGetPropertyByOffset (
+                 SourceFdt,
+                 PropertyOffset,
+                 &PropertySize
+                 );
+    if ((Property == NULL) || (PropertySize < 0)) {
+      return EFI_COMPROMISED_DATA;
+    }
+
+    PropertyName = FdtGetString (
+                     SourceFdt,
+                     SwapBytes32 (Property->NameOffset),
+                     NULL
+                     );
+    PropertyValue = Property->Data;
+    if ((PropertyName == NULL) ||
         ((PropertySize > 0) && (PropertyValue == NULL)))
     {
       return EFI_COMPROMISED_DATA;
