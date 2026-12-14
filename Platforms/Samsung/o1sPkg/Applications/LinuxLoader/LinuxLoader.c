@@ -410,11 +410,36 @@ LocateSbootLiveFdt (
   VOID
   )
 {
-  VOID  *Candidate;
-  UINTN Index;
+  EFI_STATUS                   Status;
+  EFI_MEMORY_REGION_DESCRIPTOR Region;
+  VOID                         *Candidate;
+  UINTN                        Index;
+  CHAR8                        LiveDtbRegionName[] = "Live DTB";
 
-  // o1s MemoryMapLib reserves [0x9DE40000, 0x9DF40000) for S-Boot's
-  // original live DTB. Prefer this known platform handoff location.
+  // Resolve the DTB reservation from the platform memory map that also
+  // prevents UEFI allocations from overwriting S-Boot's original live tree.
+  ZeroMem (&Region, sizeof (Region));
+  Status = LocateMemoryRegionByName (LiveDtbRegionName, &Region);
+  if (!EFI_ERROR (Status) &&
+      (Region.Address != 0) &&
+      (Region.Address <= MAX_UINTN) &&
+      (Region.Length >= FDT_HEADER_SIZE) &&
+      (Region.Length <= MAX_UINTN) &&
+      (Region.MemoryType == EfiReservedMemoryType))
+  {
+    Candidate = FindValidFdt (
+                  (VOID *)(UINTN)Region.Address,
+                  (UINTN)Region.Length
+                  );
+    if (Candidate != NULL) {
+      Print (L"[LinuxLoader] S-Boot live DTB resolved from platform memory map: base=0x%lx size=0x%lx totalsize=0x%x.\n",
+             Region.Address, Region.Length, (UINT32)FdtTotalSize (Candidate));
+      return Candidate;
+    }
+  }
+
+  // Retain the known Exynos reservation as a fallback if platform lookup
+  // metadata is unavailable during early boot.
   Candidate = FindValidFdt (
                 (VOID *)(UINTN)SBOOT_LIVE_DTB_ADDR,
                 SBOOT_LIVE_DTB_MAX
@@ -1946,6 +1971,40 @@ FindFdtMemoryNode (
 
 STATIC
 EFI_STATUS
+MergeLiveFdtRootCellProperties (
+  IN OUT VOID  *DestinationFdt,
+  IN     VOID  *LiveFdt
+  )
+{
+  STATIC CONST CHAR8 *RootPropertyNames[] = {
+    "#address-cells",
+    "#size-cells"
+  };
+  UINTN       Index;
+  INT32       PropertySize;
+  CONST VOID  *Property;
+
+  for (Index = 0; Index < ARRAY_SIZE (RootPropertyNames); Index++) {
+    Property = FdtGetProp (LiveFdt, 0, RootPropertyNames[Index], &PropertySize);
+    if (Property == NULL) {
+      continue;
+    }
+
+    if ((PropertySize != sizeof (UINT32)) ||
+        (FdtSetProp (DestinationFdt, 0, RootPropertyNames[Index],
+                     Property, (UINT32)PropertySize) != 0))
+    {
+      Print (L"[LinuxLoader] Failed to copy S-Boot root cell property %a.\n",
+             RootPropertyNames[Index]);
+      return EFI_DEVICE_ERROR;
+    }
+  }
+
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
 MergeLiveFdtMemoryNode (
   IN OUT VOID  *DestinationFdt,
   IN     VOID  *LiveFdt
@@ -2009,14 +2068,16 @@ MergeLiveFdtChosenBootargs (
 
   LiveChosen = FdtSubnodeOffset (LiveFdt, 0, "chosen");
   if (LiveChosen < 0) {
-    Print (L"[LinuxLoader] S-Boot live FDT has no /chosen node; retaining vendor_boot chosen values.\n");
-    return EFI_SUCCESS;
+    Print (L"[LinuxLoader] S-Boot live FDT has no /chosen node.\n");
+    return EFI_NOT_FOUND;
   }
 
   LiveBootargs = FdtGetProp (LiveFdt, LiveChosen, "bootargs", &BootargsSize);
-  if ((LiveBootargs == NULL) || (BootargsSize <= 0)) {
-    Print (L"[LinuxLoader] S-Boot live FDT has no /chosen/bootargs property.\n");
-    return EFI_SUCCESS;
+  if ((LiveBootargs == NULL) || (BootargsSize <= 0) ||
+      (LiveBootargs[BootargsSize - 1] != '\0'))
+  {
+    Print (L"[LinuxLoader] S-Boot live FDT /chosen/bootargs is missing or not NUL-terminated.\n");
+    return EFI_COMPROMISED_DATA;
   }
 
   DestinationChosen = FdtSubnodeOffset (DestinationFdt, 0, "chosen");
@@ -2069,7 +2130,26 @@ MergeLiveFdtRootNode (
   }
 
   DestinationNode = FdtSubnodeOffset (DestinationFdt, 0, NodeName);
-  if (DestinationNode < 0) {
+  if (ReplaceExistingProperties) {
+    // Replace the entire subtree so stale vendor_boot carveouts cannot remain
+    // beside S-Boot's runtime TrustZone and uh reservations.
+    if ((DestinationNode >= 0) &&
+        (FdtDelNode (DestinationFdt, DestinationNode) != 0))
+    {
+      Print (L"[LinuxLoader] Failed to remove stale /%a subtree before live merge.\n",
+             NodeName);
+      return EFI_DEVICE_ERROR;
+    }
+
+    DestinationNode = FdtAddSubnode (DestinationFdt, 0, NodeName);
+    if (DestinationNode < 0) {
+      Print (L"[LinuxLoader] Failed to create live /%a subtree (%d).\n",
+             NodeName, DestinationNode);
+      return EFI_DEVICE_ERROR;
+    }
+    Print (L"[LinuxLoader] Replacing the complete /%a subtree from S-Boot live FDT.\n",
+           NodeName);
+  } else if (DestinationNode < 0) {
     DestinationNode = FdtAddSubnode (DestinationFdt, 0, NodeName);
     if (DestinationNode < 0) {
       Print (L"[LinuxLoader] Failed to create /%a from S-Boot FDT (%d).\n",
@@ -2077,8 +2157,6 @@ MergeLiveFdtRootNode (
       return EFI_DEVICE_ERROR;
     }
     Print (L"[LinuxLoader] Restoring missing /%a node from S-Boot live FDT.\n", NodeName);
-  } else if (ReplaceExistingProperties) {
-    Print (L"[LinuxLoader] Synchronizing /%a properties and children from S-Boot live FDT.\n", NodeName);
   } else {
     Print (L"[LinuxLoader] Preserving existing /%a values and merging missing live properties/children.\n", NodeName);
   }
@@ -2130,7 +2208,6 @@ PrepareAndBootKernel (
   UINTN       NewFdtSize;
   UINTN       FdtBufferSize;
   UINTN       LiveFdtSize = 0;
-  UINTN       BaseFdtSize;
   VOID        *Fdt;
   BOOLEAN     OverlayApplied = FALSE;
   CONST CHAR8 *EffectiveDtbSource = DtbSource;
@@ -2193,20 +2270,20 @@ PrepareAndBootKernel (
     return EFI_COMPROMISED_DATA;
   }
 
-  BaseFdtSize = (LiveFdtSize > RawFdtSize) ? LiveFdtSize : RawFdtSize;
-  if (DtbOverlay != NULL) {
-    if ((BaseFdtSize > MAX_UINTN - OverlayFdtSize) ||
-        ((BaseFdtSize + OverlayFdtSize) > MAX_UINTN - FDT_OVERLAY_EXTRA_SPACE))
-    {
-      return EFI_BAD_BUFFER_SIZE;
-    }
-    NewFdtSize = BaseFdtSize + OverlayFdtSize + FDT_OVERLAY_EXTRA_SPACE;
-  } else {
-    if (BaseFdtSize > MAX_UINTN - FDT_EXTRA_SPACE) {
-      return EFI_BAD_BUFFER_SIZE;
-    }
-    NewFdtSize = BaseFdtSize + FDT_EXTRA_SPACE;
+  // Both complete trees contribute data. Reserve space for vendor_boot,
+  // S-Boot's live runtime tree, an optional overlay, and FDT node/property growth.
+  if (RawFdtSize > MAX_UINTN - LiveFdtSize) {
+    return EFI_BAD_BUFFER_SIZE;
   }
+  NewFdtSize = RawFdtSize + LiveFdtSize;
+  if (OverlayFdtSize > MAX_UINTN - NewFdtSize) {
+    return EFI_BAD_BUFFER_SIZE;
+  }
+  NewFdtSize += OverlayFdtSize;
+  if (NewFdtSize > MAX_UINTN - FDT_OVERLAY_EXTRA_SPACE) {
+    return EFI_BAD_BUFFER_SIZE;
+  }
+  NewFdtSize += FDT_OVERLAY_EXTRA_SPACE;
 
   if ((NewFdtSize > 0x00200000U) || (NewFdtSize > MAX_INT32)) {
     Print (L"[LinuxLoader] Expanded DTB needs 0x%lx bytes; exceeds the 2MiB handoff limit.\n",
@@ -2358,6 +2435,13 @@ PrepareAndBootKernel (
     }
   }
 #endif
+
+  // Root cell widths determine how Linux interprets memory and carveout reg
+  // tuples. Copy S-Boot's widths before merging its runtime memory topology.
+  Status = MergeLiveFdtRootCellProperties (Fdt, LiveFdt);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
 
   // Restore S-Boot's DRAM topology and secure carveouts before editing /chosen.
   Status = MergeLiveFdtMemoryNode (Fdt, LiveFdt);
