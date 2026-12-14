@@ -1,6 +1,5 @@
 #include <Uefi.h>
 #include <Library/BaseLib.h>
-#include <Library/ArmLib.h>
 #include <Library/BaseMemoryLib.h>
 #include <Library/CacheMaintenanceLib.h>
 #include <Library/MemoryAllocationLib.h>
@@ -2166,7 +2165,6 @@ PrepareAndBootKernel (
         return EFI_INVALID_PARAMETER;
       }
       CopyMem (OverlayScratch, DtbOverlay, OverlaySliceSize);
-      ArmDisableAlignmentCheck ();
       OverlayStatus = FdtOverlayApply (Fdt, OverlayScratch);
       Print (L"[linuxloader] fdt_overlay_apply ret=%d\n", OverlayStatus);
       FreePool (OverlayScratch);
