@@ -1905,8 +1905,10 @@ PrepareAndBootKernel (
   VOID        *PlacedInitrdBuf = NULL;
   UINTN       RawFdtSize;
   UINTN       OverlayFdtSize = 0;
+#if !SKIP_DTBO_APPLY
   UINTN       OverlaySliceSize = 0;
   VOID        *OverlayScratch = NULL;
+#endif
   UINTN       NewFdtSize;
   UINTN       FdtBufferSize;
   UINTN       LiveFdtSize = 0;
