@@ -142,3 +142,4 @@
   MdeModulePkg/Universal/FvSimpleFileSystemDxe/FvSimpleFileSystemDxe.inf
 
   Platforms/Samsung/o1sPkg/Applications/LinuxLoader/LinuxLoader.inf
+  Platforms/Samsung/o1sPkg/Applications/AstolfoBootMgr/AstolfoBootMgr.inf
