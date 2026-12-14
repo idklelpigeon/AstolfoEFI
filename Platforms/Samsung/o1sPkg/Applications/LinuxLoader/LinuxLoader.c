@@ -19,6 +19,13 @@
 #include <Protocol/SimpleFileSystem.h>
 #include <Guid/Fdt.h>
 
+STATIC
+CONST CHAR8 *
+GetFdtRejectionReason (
+  IN VOID   *Blob,
+  IN UINTN  BlobSize
+  );
+
 #define ANDROID_BOOT_MAGIC       "ANDROID!"
 #define ANDROID_BOOT_MAGIC_SIZE  8
 #define VENDOR_BOOT_MAGIC        "VNDRBOOT"
