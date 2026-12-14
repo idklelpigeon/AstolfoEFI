@@ -2380,7 +2380,7 @@ PrepareAndBootKernel (
     WriteBackInvalidateDataCacheRange ((VOID *)(UINTN)FrameBufferBase, FrameBufferSize);
   }
 
-  Print (L"[linuxloader] checkpoint: before ExitBootServices\\n");
+  Print (L"[linuxloader] checkpoint: before ExitBootServices\n");
   Status = ExitBootServicesWithRetry (ImageHandle);
   if (EFI_ERROR (Status)) {
     Print (L"[LinuxLoader] ExitBootServices failed: %r\n", Status);
@@ -2397,7 +2397,7 @@ PrepareAndBootKernel (
     WriteBackInvalidateDataCacheRange ((VOID *)(UINTN)FrameBufferBase, FrameBufferSize);
   }
 
-  Print (L"[linuxloader] checkpoint: jumping to Linux kernel entry=0x%lx\\n",
+  Print (L"[linuxloader] checkpoint: jumping to Linux kernel entry=0x%lx\n",
          (UINT64)(UINTN)KernelImage);
   Arm64LinuxBoot (
     KernelImage,
