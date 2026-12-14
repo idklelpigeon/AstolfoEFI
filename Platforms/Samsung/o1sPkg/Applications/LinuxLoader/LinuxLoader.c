@@ -35,6 +35,7 @@ GetFdtRejectionReason (
 #define FDT_EXTRA_SPACE                 0x3000U
 #define FDT_OVERLAY_EXTRA_SPACE          0x20000U
 #define SKIP_DTBO_APPLY                 1
+#define USE_SBOOT_LIVE_DTB_DIRECTLY     1
 #define SBOOT_LIVE_DTB_ADDR             0x9DE40000ULL
 #define SBOOT_LIVE_DTB_MAX              0x00100000U
 #define ARM64_IMAGE_HEADER_SIZE         64U
@@ -132,6 +133,8 @@ typedef struct {
   UINT32  Magic;
   UINT32  Reserved5;
 } ARM64_IMAGE_HEADER;
+
+STATIC CONST CHAR8 *mSbootLiveDtbSource = "not resolved";
 
 VOID EFIAPI Arm64MaskInterrupts (VOID);
 VOID EFIAPI Arm64LinuxBoot (
@@ -432,6 +435,7 @@ LocateSbootLiveFdt (
                   (UINTN)Region.Length
                   );
     if (Candidate != NULL) {
+      mSbootLiveDtbSource = "MemoryMapLib: Live DTB reserved region";
       Print (L"[LinuxLoader] S-Boot live DTB resolved from platform memory map: base=0x%lx size=0x%lx totalsize=0x%x.\n",
              Region.Address, Region.Length, (UINT32)FdtTotalSize (Candidate));
       return Candidate;
@@ -445,6 +449,7 @@ LocateSbootLiveFdt (
                 SBOOT_LIVE_DTB_MAX
                 );
   if (Candidate != NULL) {
+    mSbootLiveDtbSource = "fixed Exynos S-Boot address";
     Print (L"[LinuxLoader] S-Boot live DTB found at reserved address 0x%lx (totalsize=0x%x).\n",
            (UINT64)(UINTN)Candidate, (UINT32)FdtTotalSize (Candidate));
     return Candidate;
@@ -468,6 +473,7 @@ LocateSbootLiveFdt (
                     SBOOT_LIVE_DTB_MAX
                     );
       if (Candidate != NULL) {
+        mSbootLiveDtbSource = "EFI configuration table: FDT GUID";
         Print (L"[LinuxLoader] S-Boot live DTB found in EFI configuration table at 0x%lx (totalsize=0x%x).\n",
                (UINT64)(UINTN)Candidate, (UINT32)FdtTotalSize (Candidate));
         return Candidate;
@@ -1428,7 +1434,10 @@ AllocateLinuxKernelImage (
     return EFI_BAD_BUFFER_SIZE;
   }
 
-  RequiredImageSize = *ImageSize;
+  RequiredImageSize = (*ImageSize > (UINT64)SourceSize) ?
+                      *ImageSize : (UINT64)SourceSize;
+  Print (L"[LinuxLoader] Kernel allocation size: max(file=0x%lx, header_image_size=0x%lx) = 0x%lx.\n",
+         (UINT64)SourceSize, *ImageSize, RequiredImageSize);
   AlignedImageBase = O1S_LINUX_KERNEL_BASE;
   if ((AlignedImageBase & (ARM64_KERNEL_ALIGNMENT - 1)) != 0) {
     Print (L"[LinuxLoader] Configured ARM64 Image base 0x%lx is not 2MiB-aligned.\n",
@@ -1496,15 +1505,16 @@ AllocateLinuxKernelImage (
            (UINT64)SourceSize - RequiredImageSize);
   }
 
-  *KernelMemorySize = (UINTN)*ImageSize;
+  *KernelMemorySize = (UINTN)RequiredImageSize;
   *KernelBase = AlignedImageBase;
 
   Print (L"[LinuxLoader] Fixed kernel placement: KernelBase=0x%lx KernelEntry=0x%lx image_size=0x%lx allocation=0x%lx\n",
          *KernelBase, KernelEntry, *ImageSize, (UINT64)AllocatedBytes);
   Print (L"[LinuxLoader] text_offset prefix [0x%lx,0x%lx) was not allocated or touched by LinuxLoader.\n",
          *KernelBase, KernelEntry);
-  Print (L"[LinuxLoader] Kernel write/cache range: [0x%lx,0x%lx)\n",
-         KernelEntry, KernelEntry + *ImageSize);
+  Print (L"[LinuxLoader] Kernel write/cache range: [0x%lx,0x%lx) file_size=0x%lx memory_size=0x%lx.\n",
+         KernelEntry, KernelEntry + RequiredImageSize,
+         (UINT64)SourceSize, RequiredImageSize);
   return EFI_SUCCESS;
 }
 
@@ -1611,6 +1621,7 @@ ValidatePayloadPlacement (
   UINT64 WindowBase;
   UINT64 RangeEnd;
   UINT64 InitrdWindowBase;
+  BOOLEAN DirectLiveDtb;
 
   if ((KernelImage == NULL) || (KernelSize == 0) ||
       (DeviceTree == NULL) || (DeviceTreeSize == 0) ||
@@ -1650,6 +1661,11 @@ ValidatePayloadPlacement (
     return EFI_INVALID_PARAMETER;
   }
   FdtEnd = FdtStart + DeviceTreeSize;
+  DirectLiveDtb =
+    (USE_SBOOT_LIVE_DTB_DIRECTLY != 0) &&
+    (FdtStart >= SBOOT_LIVE_DTB_ADDR) &&
+    (FdtStart < (SBOOT_LIVE_DTB_ADDR + SBOOT_LIVE_DTB_MAX)) &&
+    (DeviceTreeSize <= (SBOOT_LIVE_DTB_ADDR + SBOOT_LIVE_DTB_MAX - FdtStart));
 
   if ((InitrdBuffer == NULL) != (InitrdSize == 0)) {
     return EFI_INVALID_PARAMETER;
@@ -1664,10 +1680,14 @@ ValidatePayloadPlacement (
 
   // The actual Linux Image begins at KernelEntry (KernelBase + text_offset).
   // [0x80000000, KernelEntry) is deliberately never allocated or touched.
-  // All actual payloads stay below the 0x90000000 UEFI/S-Boot window.
-  if ((FdtStart != O1S_LINUX_DTB_BASE) ||
-      ((FdtStart & (ARM64_KERNEL_ALIGNMENT - 1)) != 0) ||
-      !IsWithinSafeLowDram (FdtStart, DeviceTreeSize))
+  // Normal mode uses the low-DRAM DTB slot; direct A/B mode can use the
+  // original S-Boot FDT in its explicitly reserved high-DRAM region.
+  if (DirectLiveDtb) {
+    Print (L"[LinuxLoader] Direct S-Boot DTB range accepted: [0x%lx,0x%lx).\n",
+           FdtStart, FdtEnd);
+  } else if ((FdtStart != O1S_LINUX_DTB_BASE) ||
+             ((FdtStart & (ARM64_KERNEL_ALIGNMENT - 1)) != 0) ||
+             !IsWithinSafeLowDram (FdtStart, DeviceTreeSize))
   {
     Print (L"[LinuxLoader] Kernel/DTB placement violates the o1s safe low-DRAM layout.\n");
     return EFI_ACCESS_DENIED;
@@ -2168,6 +2188,111 @@ MergeLiveFdtRootNode (
     Print (L"[LinuxLoader] Failed to preserve S-Boot /%a subtree: %r\n", NodeName, Status);
   }
   return Status;
+}
+
+
+STATIC
+EFI_STATUS
+UpdateLiveDtbInitrdBoundsDirect (
+  IN  VOID   *LiveFdt,
+  IN  UINTN  LiveFdtCapacity,
+  IN  VOID   *InitrdBuffer,
+  IN  UINTN  InitrdSize,
+  OUT UINTN  *FinalFdtSize
+  )
+{
+  VOID   *WorkingFdt;
+  UINTN  WorkingAllocationSize;
+  INTN   Chosen;
+  UINT64 InitrdStart;
+  UINT64 InitrdEnd;
+  UINTN  PackedSize;
+  INT32  FdtStatus;
+
+  if ((LiveFdt == NULL) || (FinalFdtSize == NULL) ||
+      (LiveFdtCapacity < FDT_HEADER_SIZE) ||
+      (LiveFdtCapacity > MAX_INT32) ||
+      ((InitrdBuffer == NULL) != (InitrdSize == 0)))
+  {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  if (LiveFdtCapacity > MAX_UINTN - (EFI_PAGE_SIZE - 1)) {
+    return EFI_BAD_BUFFER_SIZE;
+  }
+
+  WorkingAllocationSize = EFI_PAGES_TO_SIZE (EFI_SIZE_TO_PAGES (LiveFdtCapacity));
+  WorkingFdt = AllocatePages (EFI_SIZE_TO_PAGES (LiveFdtCapacity));
+  if (WorkingFdt == NULL) {
+    return EFI_OUT_OF_RESOURCES;
+  }
+  ZeroMem (WorkingFdt, WorkingAllocationSize);
+
+  FdtStatus = FdtOpenInto (LiveFdt, WorkingFdt, (INT32)LiveFdtCapacity);
+  if (FdtStatus != 0) {
+    Print (L"[LinuxLoader] Could not stage S-Boot live DTB for direct initrd-property update: %d (%a).\\n",
+           FdtStatus, FdtStrerror (FdtStatus));
+    FreePages (WorkingFdt, EFI_SIZE_TO_PAGES (LiveFdtCapacity));
+    return EFI_COMPROMISED_DATA;
+  }
+
+  Chosen = FdtSubnodeOffset (WorkingFdt, 0, "chosen");
+  if (Chosen < 0) {
+    Print (L"[LinuxLoader] Direct S-Boot DTB has no /chosen node; refusing to change the live tree.\\n");
+    FreePages (WorkingFdt, EFI_SIZE_TO_PAGES (LiveFdtCapacity));
+    return EFI_NOT_FOUND;
+  }
+
+  if (InitrdBuffer != NULL) {
+    InitrdStart = (UINT64)(UINTN)InitrdBuffer;
+    if (InitrdStart > MAX_UINT64 - InitrdSize) {
+      FreePages (WorkingFdt, EFI_SIZE_TO_PAGES (LiveFdtCapacity));
+      return EFI_INVALID_PARAMETER;
+    }
+    InitrdEnd = InitrdStart + InitrdSize;
+
+    FdtStatus = FdtSetPropU64 (WorkingFdt, Chosen, "linux,initrd-start", InitrdStart);
+    if (FdtStatus == 0) {
+      FdtStatus = FdtSetPropU64 (WorkingFdt, Chosen, "linux,initrd-end", InitrdEnd);
+    }
+    if (FdtStatus != 0) {
+      Print (L"[LinuxLoader] Direct live DTB could not update /chosen initrd bounds: %d (%a).\\n",
+             FdtStatus, FdtStrerror (FdtStatus));
+      FreePages (WorkingFdt, EFI_SIZE_TO_PAGES (LiveFdtCapacity));
+      return EFI_BUFFER_TOO_SMALL;
+    }
+  } else {
+    FdtDelProp (WorkingFdt, Chosen, "linux,initrd-start");
+    FdtDelProp (WorkingFdt, Chosen, "linux,initrd-end");
+  }
+
+  FdtStatus = FdtPack (WorkingFdt);
+  if (FdtStatus != 0) {
+    Print (L"[LinuxLoader] FdtPack failed for direct S-Boot DTB: %d (%a).\\n",
+           FdtStatus, FdtStrerror (FdtStatus));
+    FreePages (WorkingFdt, EFI_SIZE_TO_PAGES (LiveFdtCapacity));
+    return EFI_DEVICE_ERROR;
+  }
+
+  if (FdtCheckHeader (WorkingFdt) != 0) {
+    FreePages (WorkingFdt, EFI_SIZE_TO_PAGES (LiveFdtCapacity));
+    return EFI_COMPROMISED_DATA;
+  }
+
+  PackedSize = FdtTotalSize (WorkingFdt);
+  if ((PackedSize < FDT_HEADER_SIZE) || (PackedSize > LiveFdtCapacity)) {
+    FreePages (WorkingFdt, EFI_SIZE_TO_PAGES (LiveFdtCapacity));
+    return EFI_BAD_BUFFER_SIZE;
+  }
+
+  // Preserve the original DTB physical address; only initrd bounds are changed.
+  CopyMem (LiveFdt, WorkingFdt, PackedSize);
+  *FinalFdtSize = PackedSize;
+  FreePages (WorkingFdt, EFI_SIZE_TO_PAGES (LiveFdtCapacity));
+
+  Print (L"[LinuxLoader] Direct S-Boot DTB updated in place at 0x%lx; only initrd bounds changed, totalsize=0x%x.\\n",
+         (UINT64)(UINTN)LiveFdt, (UINT32)PackedSize);
+  return EFI_SUCCESS;
 }
 
 STATIC
