@@ -2146,7 +2146,7 @@ PrepareAndBootKernel (
     OverlaySliceSize = DtbOverlayAvailableSize;
     Status = gBS->AllocatePool (EfiBootServicesData, OverlaySliceSize, &OverlayScratch);
     if (EFI_ERROR (Status) || (OverlayScratch == NULL)) {
-      Print (L"[LinuxLoader] Could not allocate 0x%lx-byte DTBO scratch buffer: %r.\\n",
+      Print (L"[LinuxLoader] Could not allocate 0x%lx-byte DTBO scratch buffer: %r.\n",
              (UINT64)OverlaySliceSize, Status);
       return EFI_OUT_OF_RESOURCES;
     }
