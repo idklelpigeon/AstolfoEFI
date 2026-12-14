@@ -29,6 +29,10 @@
 #define ARM64_KERNEL_ALIGNMENT         0x00200000ULL
 #define ARM64_INITRD_WINDOW_ALIGNMENT  0x40000000ULL
 #define ARM64_INITRD_WINDOW_MAX_SIZE   0x800000000ULL
+#define BOOTCONFIG_MAGIC               "#BOOTCONFIG\n"
+#define BOOTCONFIG_MAGIC_SIZE          12U
+#define BOOTCONFIG_TRAILER_SIZE        20U
+#define ARM64_PHYSICAL_ADDRESS_LIMIT   0x0001000000000000ULL
 
 #pragma pack(1)
 typedef struct {
@@ -56,6 +60,14 @@ typedef struct {
   UINT32  DtbSize;
   UINT64  DtbAddr;
 } VENDOR_BOOT_HDR_V3;
+
+typedef struct {
+  VENDOR_BOOT_HDR_V3  V3;
+  UINT32              VendorRamdiskTableSize;
+  UINT32              VendorRamdiskTableEntryNum;
+  UINT32              VendorRamdiskTableEntrySize;
+  UINT32              BootconfigSize;
+} VENDOR_BOOT_HDR_V4;
 
 #pragma pack()
 
@@ -316,6 +328,116 @@ FindValidFdt (
 }
 
 STATIC
+BOOLEAN
+CmdlineContainsToken (
+  IN CONST CHAR8  *Cmdline,
+  IN CONST CHAR8  *Token
+  )
+{
+  UINTN CmdlineLength;
+  UINTN TokenLength;
+
+  if ((Cmdline == NULL) || (Token == NULL) || (Token[0] == '\0')) {
+    return FALSE;
+  }
+
+  CmdlineLength = AsciiStrLen (Cmdline);
+  TokenLength   = AsciiStrLen (Token);
+  if (TokenLength > CmdlineLength) {
+    return FALSE;
+  }
+
+  for (UINTN Index = 0; Index <= CmdlineLength - TokenLength; Index++) {
+    if (CompareMem (Cmdline + Index, Token, TokenLength) != 0) {
+      continue;
+    }
+
+    if ((Index > 0) && (Cmdline[Index - 1] != ' ') && (Cmdline[Index - 1] != '\t')) {
+      continue;
+    }
+
+    if ((Cmdline[Index + TokenLength] == '\0') ||
+        (Cmdline[Index + TokenLength] == ' ') ||
+        (Cmdline[Index + TokenLength] == '\t'))
+    {
+      return TRUE;
+    }
+  }
+
+  return FALSE;
+}
+
+STATIC
+EFI_STATUS
+AppendCmdlineToken (
+  IN OUT CHAR8       *Cmdline,
+  IN     UINTN       CmdlineCapacity,
+  IN     CONST CHAR8 *Token
+  )
+{
+  UINTN CmdlineLength;
+  UINTN TokenLength;
+  UINTN RequiredLength;
+  BOOLEAN AddSpace;
+
+  if ((Cmdline == NULL) || (Token == NULL) || (CmdlineCapacity < 2)) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  CmdlineLength = AsciiStrLen (Cmdline);
+  TokenLength   = AsciiStrLen (Token);
+  AddSpace      = (CmdlineLength > 0) &&
+                  (Cmdline[CmdlineLength - 1] != ' ') &&
+                  (Cmdline[CmdlineLength - 1] != '\t');
+  RequiredLength = TokenLength + (AddSpace ? 1U : 0U) + 1U;
+
+  if ((CmdlineLength >= CmdlineCapacity) ||
+      (RequiredLength > CmdlineCapacity - CmdlineLength))
+  {
+    return EFI_BUFFER_TOO_SMALL;
+  }
+
+  if (AddSpace) {
+    Cmdline[CmdlineLength++] = ' ';
+  }
+
+  CopyMem (Cmdline + CmdlineLength, Token, TokenLength);
+  Cmdline[CmdlineLength + TokenLength] = '\0';
+  return EFI_SUCCESS;
+}
+
+STATIC
+UINT32
+CalculateBootconfigChecksum (
+  IN CONST UINT8  *Buffer,
+  IN UINTN        Size
+  )
+{
+  UINT32 Sum = 0;
+
+  for (UINTN Index = 0; Index < Size; Index++) {
+    Sum += Buffer[Index];
+  }
+
+  return Sum;
+}
+
+STATIC
+VOID
+WriteLittleEndian32 (
+  OUT VOID   *Buffer,
+  IN  UINT32 Value
+  )
+{
+  UINT8 *Bytes = (UINT8 *)Buffer;
+
+  Bytes[0] = (UINT8)(Value & 0xFF);
+  Bytes[1] = (UINT8)((Value >> 8) & 0xFF);
+  Bytes[2] = (UINT8)((Value >> 16) & 0xFF);
+  Bytes[3] = (UINT8)((Value >> 24) & 0xFF);
+}
+
+STATIC
 EFI_STATUS
 PatchMemoryNodeFromUefiMap (
   IN VOID  *Fdt
@@ -393,7 +515,7 @@ AllocateLinuxKernelImage (
 {
   EFI_STATUS Status;
   ARM64_IMAGE_HEADER *Header;
-  UINT64 RequiredImageSize, AllocationSize, AllocationBytes;
+  UINT64 RequiredImageSize, AllocationSize, AllocationBytes, ImageCopySize;
   UINT64 DramBase, BestBase, RegionStart, RegionEnd, CandidateBase;
   EFI_PHYSICAL_ADDRESS AllocationBase;
   EFI_MEMORY_DESCRIPTOR *MemoryMap;
@@ -419,6 +541,15 @@ AllocateLinuxKernelImage (
     Print (L"[LinuxLoader] image_size=0 legacy Image cannot be safely sized for BSS.\n");
     return EFI_UNSUPPORTED;
   }
+  if (*ImageSize < ARM64_IMAGE_HEADER_SIZE) {
+    Print (L"[LinuxLoader] image_size is smaller than the ARM64 Image header: 0x%lx\n", *ImageSize);
+    return EFI_UNSUPPORTED;
+  }
+  if (*ImageSize > MAX_UINTN) {
+    Print (L"[LinuxLoader] image_size exceeds the addressable size_t range.\n");
+    return EFI_BAD_BUFFER_SIZE;
+  }
+
   if ((Header->Flags & BIT0) != 0) {
     Print (L"[LinuxLoader] Big-endian ARM64 kernel is unsupported.\n");
     return EFI_UNSUPPORTED;
@@ -428,7 +559,7 @@ AllocateLinuxKernelImage (
     return EFI_UNSUPPORTED;
   }
 
-  RequiredImageSize = (*ImageSize > SourceSize) ? *ImageSize : SourceSize;
+  RequiredImageSize = *ImageSize;
   if (*TextOffset > MAX_UINT64 - RequiredImageSize) {
     return EFI_BAD_BUFFER_SIZE;
   }
@@ -485,6 +616,20 @@ AllocateLinuxKernelImage (
         (AllocationBytes > RegionEnd - CandidateBase)) {
       continue;
     }
+    if ((Header->Flags & BIT3) != 0) {
+      UINT64 CandidateImage;
+
+      if (CandidateBase > MAX_UINT64 - *TextOffset) {
+        continue;
+      }
+      CandidateImage = CandidateBase + *TextOffset;
+      if ((CandidateImage >= ARM64_PHYSICAL_ADDRESS_LIMIT) ||
+          (RequiredImageSize > ARM64_PHYSICAL_ADDRESS_LIMIT - CandidateImage))
+      {
+        continue;
+      }
+    }
+
     if (CandidateBase < BestBase) {
       BestBase = CandidateBase;
     }
@@ -504,12 +649,19 @@ AllocateLinuxKernelImage (
   }
 
   *KernelImage = (VOID *)(UINTN)(AllocationBase + *TextOffset);
-  CopyMem (*KernelImage, SourceImage, SourceSize);
-  if (*ImageSize > SourceSize) {
-    ZeroMem ((UINT8 *)*KernelImage + SourceSize, (UINTN)(*ImageSize - SourceSize));
+  ImageCopySize = (SourceSize < RequiredImageSize) ? SourceSize : RequiredImageSize;
+  CopyMem (*KernelImage, SourceImage, (UINTN)ImageCopySize);
+  if (RequiredImageSize > ImageCopySize) {
+    ZeroMem ((UINT8 *)*KernelImage + (UINTN)ImageCopySize,
+             (UINTN)(RequiredImageSize - ImageCopySize));
+  }
+  if ((UINT64)SourceSize > RequiredImageSize) {
+    Print (L"[LinuxLoader] Ignoring %lu trailing kernel bytes beyond image_size.\n",
+           (UINT64)SourceSize - RequiredImageSize);
   }
 
-  *KernelMemorySize = (UINTN)RequiredImageSize;
+  // Cache maintenance covers the complete ARM64 Image image_size span.
+  *KernelMemorySize = (UINTN)*ImageSize;
   *KernelBase = BestBase;
   Print (L"[LinuxLoader] ARM64 Image: text_offset=0x%lx image_size=0x%lx flags=0x%lx\n",
          *TextOffset, *ImageSize, Header->Flags);
@@ -519,40 +671,131 @@ AllocateLinuxKernelImage (
 }
 
 STATIC
-EFI_STATUS
-ValidateInitrdPlacement (
-  IN EFI_PHYSICAL_ADDRESS KernelAddress,
-  IN UINTN KernelSize,
-  IN VOID *InitrdBuffer,
-  IN UINTN InitrdSize
+BOOLEAN
+RangesOverlap (
+  IN UINT64 FirstStart,
+  IN UINT64 FirstSize,
+  IN UINT64 SecondStart,
+  IN UINT64 SecondSize
   )
 {
-  UINT64 KernelEnd, InitrdStart, InitrdEnd, WindowBase, RangeEnd, InitrdWindowBase;
+  UINT64 FirstEnd;
+  UINT64 SecondEnd;
 
-  if ((KernelSize == 0) || (KernelAddress > MAX_UINT64 - KernelSize)) {
+  if ((FirstSize == 0) || (SecondSize == 0)) {
+    return FALSE;
+  }
+  if ((FirstStart > MAX_UINT64 - FirstSize) ||
+      (SecondStart > MAX_UINT64 - SecondSize))
+  {
+    return TRUE;
+  }
+
+  FirstEnd  = FirstStart + FirstSize;
+  SecondEnd = SecondStart + SecondSize;
+  return (FirstStart < SecondEnd) && (SecondStart < FirstEnd);
+}
+
+STATIC
+EFI_STATUS
+ValidatePayloadPlacement (
+  IN UINT64 KernelBase,
+  IN UINT64 TextOffset,
+  IN VOID   *KernelImage,
+  IN UINTN  KernelSize,
+  IN VOID   *InitrdBuffer,
+  IN UINTN  InitrdSize,
+  IN VOID   *DeviceTree,
+  IN UINTN  DeviceTreeSize
+  )
+{
+  UINT64 KernelLoadAddress;
+  UINT64 KernelEnd;
+  UINT64 KernelAllocationSize;
+  UINT64 InitrdStart = 0;
+  UINT64 InitrdEnd   = 0;
+  UINT64 FdtStart;
+  UINT64 FdtEnd;
+  UINT64 WindowBase;
+  UINT64 RangeEnd;
+  UINT64 InitrdWindowBase;
+
+  if ((KernelImage == NULL) || (KernelSize == 0) ||
+      (DeviceTree == NULL) || (DeviceTreeSize == 0) ||
+      (TextOffset > MAX_UINT64 - KernelSize))
+  {
     return EFI_INVALID_PARAMETER;
   }
-  KernelEnd = KernelAddress + KernelSize;
-  WindowBase = KernelAddress & ~(ARM64_INITRD_WINDOW_ALIGNMENT - 1);
-  if ((InitrdBuffer == NULL) || (InitrdSize == 0)) {
-    return EFI_SUCCESS;
-  }
 
-  InitrdStart = (UINT64)(UINTN)InitrdBuffer;
-  if (InitrdStart > MAX_UINT64 - InitrdSize) {
+  KernelAllocationSize = TextOffset + KernelSize;
+  if (KernelBase > MAX_UINT64 - KernelAllocationSize) {
     return EFI_INVALID_PARAMETER;
   }
-  InitrdEnd = InitrdStart + InitrdSize;
-  InitrdWindowBase = InitrdStart & ~(ARM64_INITRD_WINDOW_ALIGNMENT - 1);
-  if (InitrdWindowBase < WindowBase) {
-    WindowBase = InitrdWindowBase;
+
+  KernelLoadAddress = KernelBase + TextOffset;
+  if (KernelLoadAddress != (UINT64)(UINTN)KernelImage) {
+    Print (L"[LinuxLoader] Kernel entry does not equal base + text_offset.\n");
+    return EFI_INVALID_PARAMETER;
+  }
+  if (KernelLoadAddress > MAX_UINT64 - KernelSize) {
+    return EFI_INVALID_PARAMETER;
+  }
+  KernelEnd = KernelLoadAddress + KernelSize;
+
+  FdtStart = (UINT64)(UINTN)DeviceTree;
+  if (FdtStart > MAX_UINT64 - DeviceTreeSize) {
+    return EFI_INVALID_PARAMETER;
+  }
+  FdtEnd = FdtStart + DeviceTreeSize;
+
+  if ((InitrdBuffer == NULL) != (InitrdSize == 0)) {
+    return EFI_INVALID_PARAMETER;
+  }
+  if (InitrdBuffer != NULL) {
+    InitrdStart = (UINT64)(UINTN)InitrdBuffer;
+    if (InitrdStart > MAX_UINT64 - InitrdSize) {
+      return EFI_INVALID_PARAMETER;
+    }
+    InitrdEnd = InitrdStart + InitrdSize;
   }
 
-  RangeEnd = (KernelEnd > InitrdEnd) ? KernelEnd : InitrdEnd;
-  if ((RangeEnd < WindowBase) || ((RangeEnd - WindowBase) > ARM64_INITRD_WINDOW_MAX_SIZE)) {
-    Print (L"[LinuxLoader] Kernel/initrd exceed the ARM64 1GiB-aligned, <=32GiB window.\n");
-    return EFI_UNSUPPORTED;
+  // Check both the kernel Image and the full allocation, including text_offset.
+  if (RangesOverlap (KernelLoadAddress, KernelSize, FdtStart, DeviceTreeSize) ||
+      RangesOverlap (KernelBase, KernelAllocationSize, FdtStart, DeviceTreeSize))
+  {
+    Print (L"[LinuxLoader] DTB overlaps the kernel Image allocation.\n");
+    return EFI_ACCESS_DENIED;
   }
+
+  if (InitrdBuffer != NULL) {
+    if (RangesOverlap (KernelLoadAddress, KernelSize, InitrdStart, InitrdSize) ||
+        RangesOverlap (KernelBase, KernelAllocationSize, InitrdStart, InitrdSize))
+    {
+      Print (L"[LinuxLoader] Ramdisk overlaps the kernel Image allocation.\n");
+      return EFI_ACCESS_DENIED;
+    }
+    if (RangesOverlap (InitrdStart, InitrdSize, FdtStart, DeviceTreeSize)) {
+      Print (L"[LinuxLoader] Ramdisk overlaps the DTB allocation.\n");
+      return EFI_ACCESS_DENIED;
+    }
+
+    WindowBase = KernelLoadAddress & ~(ARM64_INITRD_WINDOW_ALIGNMENT - 1);
+    InitrdWindowBase = InitrdStart & ~(ARM64_INITRD_WINDOW_ALIGNMENT - 1);
+    if (InitrdWindowBase < WindowBase) {
+      WindowBase = InitrdWindowBase;
+    }
+
+    RangeEnd = (KernelEnd > InitrdEnd) ? KernelEnd : InitrdEnd;
+    if ((RangeEnd < WindowBase) ||
+        ((RangeEnd - WindowBase) > ARM64_INITRD_WINDOW_MAX_SIZE))
+    {
+      Print (L"[LinuxLoader] Kernel/initrd exceed the ARM64 1GiB-aligned, <=32GiB window.\n");
+      return EFI_UNSUPPORTED;
+    }
+  }
+
+  Print (L"[LinuxLoader] Payloads: kernel=[0x%lx,0x%lx) initrd=[0x%lx,0x%lx) dtb=[0x%lx,0x%lx)\n",
+         KernelLoadAddress, KernelEnd, InitrdStart, InitrdEnd, FdtStart, FdtEnd);
   return EFI_SUCCESS;
 }
 
@@ -722,12 +965,6 @@ PrepareAndBootKernel (
     INT32 PropertySize;
     CONST VOID *Property;
 
-    Status = ValidateInitrdPlacement ((EFI_PHYSICAL_ADDRESS)(UINTN)KernelImage,
-                                      KernelMemorySize, InitrdBuf, InitrdSize);
-    if (EFI_ERROR (Status)) {
-      return Status;
-    }
-
     InitrdStart = (UINT64)(UINTN)InitrdBuf;
     if (InitrdStart > MAX_UINT64 - InitrdSize) {
       return EFI_INVALID_PARAMETER;
@@ -759,6 +996,20 @@ PrepareAndBootKernel (
   } else {
     FdtDelProp (Fdt, Chosen, "linux,initrd-start");
     FdtDelProp (Fdt, Chosen, "linux,initrd-end");
+  }
+
+  Status = ValidatePayloadPlacement (
+              KernelBase,
+              TextOffset,
+              KernelImage,
+              KernelMemorySize,
+              InitrdBuf,
+              InitrdSize,
+              Fdt,
+              FdtBufferSize
+              );
+  if (EFI_ERROR (Status)) {
+    return Status;
   }
 
   Print (L"[LinuxLoader] Raw ARM64 handoff: kernel=0x%lx dtb=0x%lx\n",
@@ -801,7 +1052,8 @@ IsValidAndroidV3BootImg (
 
   BOOT_IMG_HDR_V3 *Hdr = (BOOT_IMG_HDR_V3 *)Buf;
   if (CompareMem (Hdr->Magic, ANDROID_BOOT_MAGIC, ANDROID_BOOT_MAGIC_SIZE) != 0 ||
-      Hdr->HeaderVersion < 3 ||
+      (Hdr->HeaderVersion < 3) || (Hdr->HeaderVersion > 4) ||
+      (Hdr->HeaderSize < sizeof (BOOT_IMG_HDR_V3)) || (Hdr->HeaderSize > 4096) ||
       Hdr->KernelSize < 0x40 ||
       (4096 + (UINTN)Hdr->KernelSize) > BufSize)
   {
@@ -824,6 +1076,7 @@ BootFromAndroidBuffers (
 {
   BOOT_IMG_HDR_V3    *BootHdr = (BOOT_IMG_HDR_V3 *)BootPart;
   VENDOR_BOOT_HDR_V3 *VndrHdr = (VENDOR_BOOT_HDR_V3 *)VndrPart;
+  VENDOR_BOOT_HDR_V4 *VndrHdrV4 = (VENDOR_BOOT_HDR_V4 *)VndrPart;
 
   if (!IsValidAndroidV3BootImg (BootPart, BootPartSz)) {
     Print (L"[LinuxLoader] Invalid Android v3/v4 boot.img or non-ARM64 kernel\n");
@@ -832,7 +1085,7 @@ BootFromAndroidBuffers (
 
   if (VndrPart == NULL || VndrPartSz < sizeof (VENDOR_BOOT_HDR_V3) ||
       CompareMem (VndrHdr->Magic, VENDOR_BOOT_MAGIC, VENDOR_BOOT_MAGIC_SIZE) != 0 ||
-      VndrHdr->HeaderVersion < 3)
+      (VndrHdr->HeaderVersion < 3) || (VndrHdr->HeaderVersion > 4))
   {
     Print (L"[LinuxLoader] Invalid vendor_boot header\n");
     return EFI_UNSUPPORTED;
@@ -844,11 +1097,18 @@ BootFromAndroidBuffers (
   UINTN BootRdOffset;
   UINTN VndrRdOffset;
   UINTN DtbOffset;
+  UINTN VendorRamdiskTableOffset = 0;
+  UINTN BootconfigOffset = 0;
+  UINTN VendorRamdiskTableSize = 0;
+  UINTN BootconfigSize = 0;
+  UINTN RamdiskPayloadSize;
+  UINTN BootconfigPaddedSize = 0;
+  UINTN TotalRdSize;
 
   if ((VndrHdr->PageSize == 0) ||
       ((VndrHdr->PageSize & (VndrHdr->PageSize - 1)) != 0) ||
       (VndrHdr->PageSize > 0x00100000U) ||
-      (VndrHdr->HeaderSize < sizeof (VENDOR_BOOT_HDR_V3)) ||
+      (VndrHdr->HeaderSize < ((VndrHdr->HeaderVersion >= 4) ? sizeof (VENDOR_BOOT_HDR_V4) : sizeof (VENDOR_BOOT_HDR_V3))) ||
       (VndrHdr->HeaderSize > VndrPartSz)) {
     Print (L"[LinuxLoader] Invalid vendor_boot page/header size.\n");
     return EFI_UNSUPPORTED;
@@ -874,6 +1134,33 @@ BootFromAndroidBuffers (
     return EFI_BAD_BUFFER_SIZE;
   }
 
+  if (VndrHdr->HeaderVersion >= 4) {
+    VendorRamdiskTableSize = VndrHdrV4->VendorRamdiskTableSize;
+    BootconfigSize = VndrHdrV4->BootconfigSize;
+
+    if (VndrHdr->DtbSize > MAX_UINTN - DtbOffset) {
+      return EFI_BAD_BUFFER_SIZE;
+    }
+    VendorRamdiskTableOffset = DtbOffset + ALIGN_VALUE (VndrHdr->DtbSize, VndrPageSize);
+    if ((VendorRamdiskTableOffset > VndrPartSz) ||
+        (VendorRamdiskTableSize > (VndrPartSz - VendorRamdiskTableOffset)))
+    {
+      Print (L"[LinuxLoader] vendor_boot v4 ramdisk table lies outside its partition buffer.\n");
+      return EFI_BAD_BUFFER_SIZE;
+    }
+
+    if (VendorRamdiskTableSize > MAX_UINTN - VendorRamdiskTableOffset) {
+      return EFI_BAD_BUFFER_SIZE;
+    }
+    BootconfigOffset = VendorRamdiskTableOffset + ALIGN_VALUE (VendorRamdiskTableSize, VndrPageSize);
+    if ((BootconfigOffset > VndrPartSz) ||
+        (BootconfigSize > (VndrPartSz - BootconfigOffset)))
+    {
+      Print (L"[LinuxLoader] vendor_boot v4 bootconfig lies outside its partition buffer.\n");
+      return EFI_BAD_BUFFER_SIZE;
+    }
+  }
+
   VOID  *KernelPtr = (UINT8 *)BootPart + KernelOffset;
   VOID  *BootRdPtr = (UINT8 *)BootPart + BootRdOffset;
   VOID  *VndrRdPtr = (UINT8 *)VndrPart + VndrRdOffset;
@@ -895,7 +1182,36 @@ BootFromAndroidBuffers (
     return EFI_NOT_FOUND;
   }
 
-  UINTN TotalRdSize = VndrHdr->VendorRamdiskSize + BootHdr->RamdiskSize;
+  if ((UINTN)VndrHdr->VendorRamdiskSize > MAX_UINTN - (UINTN)BootHdr->RamdiskSize) {
+    return EFI_BAD_BUFFER_SIZE;
+  }
+  RamdiskPayloadSize = (UINTN)VndrHdr->VendorRamdiskSize + (UINTN)BootHdr->RamdiskSize;
+
+  if (BootconfigSize > 0) {
+    UINTN BootconfigEnd;
+    UINTN AlignedBootconfigEnd;
+
+    if (RamdiskPayloadSize > MAX_UINTN - (UINTN)BootconfigSize) {
+      return EFI_BAD_BUFFER_SIZE;
+    }
+    BootconfigEnd = RamdiskPayloadSize + (UINTN)BootconfigSize;
+    if (BootconfigEnd > MAX_UINTN - 3U) {
+      return EFI_BAD_BUFFER_SIZE;
+    }
+
+    // The initrd + bootconfig + padding (not just bootconfig) is 4-byte aligned.
+    AlignedBootconfigEnd = ALIGN_VALUE (BootconfigEnd, 4U);
+    BootconfigPaddedSize = AlignedBootconfigEnd - RamdiskPayloadSize;
+    if ((BootconfigPaddedSize > MAX_UINT32) ||
+        (AlignedBootconfigEnd > MAX_UINTN - BOOTCONFIG_TRAILER_SIZE))
+    {
+      return EFI_BAD_BUFFER_SIZE;
+    }
+    TotalRdSize = AlignedBootconfigEnd + BOOTCONFIG_TRAILER_SIZE;
+  } else {
+    TotalRdSize = RamdiskPayloadSize;
+  }
+
   VOID  *CombinedRd = NULL;
   if (TotalRdSize > 0) {
     CombinedRd = AllocatePages (EFI_SIZE_TO_PAGES (TotalRdSize));
@@ -908,13 +1224,50 @@ BootFromAndroidBuffers (
     if (BootHdr->RamdiskSize > 0) {
       CopyMem ((UINT8 *)CombinedRd + VndrHdr->VendorRamdiskSize, BootRdPtr, BootHdr->RamdiskSize);
     }
+
+    if (BootconfigSize > 0) {
+      UINT8  *Bootconfig = (UINT8 *)CombinedRd + RamdiskPayloadSize;
+      UINT8  *Trailer = Bootconfig + BootconfigPaddedSize;
+      UINT32 Checksum;
+
+      CopyMem (Bootconfig, (UINT8 *)VndrPart + BootconfigOffset, BootconfigSize);
+      if (BootconfigPaddedSize > BootconfigSize) {
+        ZeroMem (Bootconfig + BootconfigSize, BootconfigPaddedSize - BootconfigSize);
+      }
+
+      Checksum = CalculateBootconfigChecksum (Bootconfig, BootconfigPaddedSize);
+      WriteLittleEndian32 (Trailer, (UINT32)BootconfigPaddedSize);
+      WriteLittleEndian32 (Trailer + sizeof (UINT32), Checksum);
+      CopyMem (Trailer + 2 * sizeof (UINT32), BOOTCONFIG_MAGIC, BOOTCONFIG_MAGIC_SIZE);
+
+      Print (L"[LinuxLoader] vendor_boot v4 bootconfig: source=%u B padded=%u B checksum=0x%08x\n",
+             (UINT32)BootconfigSize, (UINT32)BootconfigPaddedSize, Checksum);
+    }
   }
+
+  // Fixed-size Android command-line arrays are not guaranteed to be NUL-terminated.
+  VndrHdr->Cmdline[sizeof (VndrHdr->Cmdline) - 1] = '\0';
+  BootHdr->Cmdline[sizeof (BootHdr->Cmdline) - 1] = '\0';
 
   CHAR8 *ExtraCmdline = AllocateZeroPool (4096);
   if (ExtraCmdline == NULL) {
     return EFI_OUT_OF_RESOURCES;
   }
-  AsciiSPrint (ExtraCmdline, 4096, "%a %a", VndrHdr->Cmdline, BootHdr->Cmdline);
+
+  if ((VndrHdr->Cmdline[0] != '\0') && (BootHdr->Cmdline[0] != '\0')) {
+    AsciiSPrint (ExtraCmdline, 4096, "%a %a", VndrHdr->Cmdline, BootHdr->Cmdline);
+  } else if (VndrHdr->Cmdline[0] != '\0') {
+    AsciiStrCpyS (ExtraCmdline, 4096, VndrHdr->Cmdline);
+  } else if (BootHdr->Cmdline[0] != '\0') {
+    AsciiStrCpyS (ExtraCmdline, 4096, BootHdr->Cmdline);
+  }
+
+  if ((BootconfigSize > 0) && !CmdlineContainsToken (ExtraCmdline, "bootconfig")) {
+    Status = AppendCmdlineToken (ExtraCmdline, 4096, "bootconfig");
+    if (EFI_ERROR (Status)) {
+      return Status;
+    }
+  }
 
   Print (L"[LinuxLoader] Kernel: %u B | Ramdisk: %u B | DTB: %u B\n",
          BootHdr->KernelSize, (UINT32)TotalRdSize, FdtTotalSize (RawDtbPtr));
