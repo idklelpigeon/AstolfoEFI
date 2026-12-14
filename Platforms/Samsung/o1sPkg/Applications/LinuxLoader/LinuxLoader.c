@@ -37,9 +37,10 @@
 #define BOOTCONFIG_TRAILER_SIZE        20U
 #define ARM64_PHYSICAL_ADDRESS_LIMIT   0x0001000000000000ULL
 //
-// o1s low-DRAM Linux payload slots. The 0x80000000-0x801fffff
-// S-Boot/EL3 guard window and the complete 0x90000000-0x9fffffff
-// bootloader/UEFI window are deliberately excluded.
+// o1s low-DRAM Linux payload slots. KernelBase is a load-address anchor;
+// the first 0x80000 bytes [0x80000000, 0x80080000) are never allocated,
+// written, zeroed, or cache-maintained. The 0x90000000-0x9fffffff
+// bootloader/UEFI window remains excluded.
 //
 #define O1S_LINUX_SAFE_DRAM_BASE         0x80080000ULL
 #define O1S_LINUX_SAFE_DRAM_LIMIT        0x90000000ULL
