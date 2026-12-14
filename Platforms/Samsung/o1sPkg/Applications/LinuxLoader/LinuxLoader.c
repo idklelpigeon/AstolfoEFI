@@ -1662,8 +1662,14 @@ ExitBootServicesWithRetry (
     Status = gBS->ExitBootServices (ImageHandle, MapKey);
     if (!EFI_ERROR (Status)) {
       // Retain the map buffer; Boot Services are no longer available to free it.
+      // Do not issue console output after this point; CoreExitBootServices
+      // uninstalls the console output protocol.
       return EFI_SUCCESS;
     }
+
+    // ExitBootServices failed, so Boot Services and console output remain active.
+    Print (L"[linuxloader] ExitBootServices attempt %u/2 failed: %r\n",
+           (UINT32)(Attempt + 1), Status);
     if ((Status != EFI_INVALID_PARAMETER) || (Attempt != 0)) {
       FreePool (MemoryMap);
       return Status;
@@ -2337,6 +2343,9 @@ PrepareAndBootKernel (
     return Status;
   }
 
+  // From here until the kernel entry, use no console or Boot Services APIs.
+  // Clean/invalidate all payload ranges after ExitBootServices and before the
+  // assembly stub disables the MMU and caches.
   Arm64MaskInterrupts ();
   WriteBackInvalidateDataCacheRange (KernelImage, KernelMemorySize);
   if ((InitrdBuf != NULL) && (InitrdSize > 0)) {
@@ -2347,8 +2356,6 @@ PrepareAndBootKernel (
     WriteBackInvalidateDataCacheRange ((VOID *)(UINTN)FrameBufferBase, FrameBufferSize);
   }
 
-  Print (L"[linuxloader] checkpoint: jumping to Linux kernel entry=0x%lx\n",
-         (UINT64)(UINTN)KernelImage);
   Arm64LinuxBoot (
     KernelImage,
     Fdt,
