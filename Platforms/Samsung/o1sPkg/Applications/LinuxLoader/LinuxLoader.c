@@ -2064,7 +2064,7 @@ MergeLiveFdtChosenBootargs (
   INT32       LiveChosen;
   INT32       DestinationChosen;
   INT32       BootargsSize;
-  CONST VOID  *LiveBootargs;
+  CONST CHAR8  *LiveBootargs;
 
   LiveChosen = FdtSubnodeOffset (LiveFdt, 0, "chosen");
   if (LiveChosen < 0) {
