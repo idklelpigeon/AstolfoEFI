@@ -48,7 +48,6 @@ STATIC EFI_GUID mPlatformBootManagerProtocolGuid = {
 //
 // BDS Combo Message
 //
-STATIC CONST CHAR8 *ComboMessage = "[Volume Up] Boot Manager";
 
 STATIC
 VOID
