@@ -715,6 +715,7 @@ SelectFdtFromAndroidDtTable (
   UINTN                   CandidateTotalSize;
   CONST CHAR8             *ModelString;
   CONST CHAR8             *CompatibleString;
+  CONST CHAR8             *RejectionReason;
   VOID                    *BestFdt;
   UINTN                   BestFdtSize;
   UINT32                  BestIndex;
@@ -826,7 +827,11 @@ SelectFdtFromAndroidDtTable (
            (CompatibleString != NULL) ? CompatibleString : "-");
 
     if (CandidateFdt == NULL) {
-      Print (L"candidate=REJECTED totalsize=0x%lx\n", (UINT64)CandidateTotalSize);
+      RejectionReason = (CandidateBlob != NULL) ?
+                        GetFdtRejectionReason (CandidateBlob, DtSize) :
+                        "entry bounds or dt_size prevented safe FDT validation";
+      Print (L"candidate=REJECTED reason=%a totalsize=0x%lx\n",
+             RejectionReason, (UINT64)CandidateTotalSize);
       continue;
     }
 
