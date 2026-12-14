@@ -152,6 +152,13 @@ STATIC CONST EFI_GUID mUiAppFileGuid = {
 };
 
 // BootManagerMenuApp's FILE_GUID from Mu_Basecore/MdeModulePkg/Application/BootManagerMenuApp.inf.
+STATIC CONST EFI_GUID mAstolfoBootMgrFileGuid = {
+  0x9D2F4C10,
+  0x8A3B,
+  0x4E71,
+  { 0xB5, 0x12, 0x6C, 0x9E, 0x1A, 0x4D, 0x8F, 0x21 }
+};
+
 STATIC CONST EFI_GUID mBootManagerMenuAppFileGuid = {
   0xEEC25BDC,
   0x67F2,
@@ -630,7 +637,12 @@ PlatformBootManagerPriorityBoot (IN OUT UINT16 **BootNext)
       mTriggerMessagePrinted = TRUE;
     }
   } else {
-    return;
+    TargetFileGuid    = &mAstolfoBootMgrFileGuid;
+    TargetDescription = L"Astolfo Boot Manager (auto)";
+    if (!mTriggerMessagePrinted) {
+      PrintCenteredConsoleMessage (L"No volume-key override: auto-booting Linux");
+      mTriggerMessagePrinted = TRUE;
+    }
   }
 
   Status = BuildFvLoadOptionFromGuid (TargetFileGuid, TargetDescription, &LoadOption);
