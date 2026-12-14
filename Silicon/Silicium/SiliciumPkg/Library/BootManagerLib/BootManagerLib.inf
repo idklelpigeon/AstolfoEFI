@@ -27,6 +27,7 @@
 
 [LibraryClasses]
   BaseLib
+  BaseMemoryLib
   IoLib
   PcdLib
   DebugLib
