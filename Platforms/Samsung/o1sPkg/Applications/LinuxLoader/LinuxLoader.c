@@ -1731,78 +1731,12 @@ GetDebugFramebuffer (
 
 STATIC
 VOID
-WaitForHandoffKeyOrTimeout (
+LogAutomaticHandoff (
   VOID
   )
 {
-  EFI_STATUS                       Status;
-  EFI_EVENT                        TimerEvent;
-  EFI_EVENT                        Events[2];
-  UINTN                            EventIndex;
-  EFI_SIMPLE_TEXT_INPUT_PROTOCOL  *ConsoleIn;
-  EFI_INPUT_KEY                    Key;
-
-  Print (L"[LinuxLoader] Waiting up to 3 minutes. Press Power or Volume Up to skip.\n");
-
-  ConsoleIn = (gST != NULL) ? gST->ConIn : NULL;
-  if ((ConsoleIn == NULL) || (ConsoleIn->WaitForKey == NULL) ||
-      (ConsoleIn->ReadKeyStroke == NULL))
-  {
-    Print (L"[LinuxLoader] Console input unavailable; stalling for 180 seconds.\n");
-    gBS->Stall (180000000);
-    return;
-  }
-
-  Status = gBS->CreateEvent (EVT_TIMER, 0, NULL, NULL, &TimerEvent);
-  if (EFI_ERROR (Status)) {
-    Print (L"[LinuxLoader] Timer creation failed (%r); stalling for 180 seconds.\n", Status);
-    gBS->Stall (180000000);
-    return;
-  }
-
-  // UEFI timer units are 100 ns: 180,000,000 us = 1,800,000,000 units.
-  Status = gBS->SetTimer (TimerEvent, TimerRelative, 1800000000ULL);
-  if (EFI_ERROR (Status)) {
-    Print (L"[LinuxLoader] Timer setup failed (%r); stalling for 180 seconds.\n", Status);
-    gBS->CloseEvent (TimerEvent);
-    gBS->Stall (180000000);
-    return;
-  }
-
-  Events[0] = ConsoleIn->WaitForKey;
-  Events[1] = TimerEvent;
-
-  while (TRUE) {
-    Status = gBS->WaitForEvent (ARRAY_SIZE (Events), Events, &EventIndex);
-    if (EFI_ERROR (Status)) {
-      Print (L"[LinuxLoader] WaitForEvent failed (%r); continuing after fallback stall.\n", Status);
-      gBS->CloseEvent (TimerEvent);
-      gBS->Stall (180000000);
-      return;
-    }
-
-    if (EventIndex == 1) {
-      Print (L"[LinuxLoader] 3-minute handoff log wait completed.\n");
-      break;
-    }
-
-    Status = ConsoleIn->ReadKeyStroke (ConsoleIn, &Key);
-    if (EFI_ERROR (Status)) {
-      continue;
-    }
-
-    // o1s KeypadDeviceLib maps Volume Up to SCAN_UP and Power to Enter.
-    if ((Key.ScanCode == SCAN_UP) || (Key.UnicodeChar == CHAR_CARRIAGE_RETURN)) {
-      Print (L"[LinuxLoader] Power/Volume Up detected; skipping handoff wait.\n");
-      break;
-    }
-
-    Print (L"[LinuxLoader] Key ignored; press Power or Volume Up to skip.\n");
-  }
-
-  gBS->CloseEvent (TimerEvent);
+  Print (L"[LinuxLoader] Automatic handoff enabled; no keyboard input or handoff wait is required.\n");
 }
-
 
 STATIC
 EFI_STATUS
@@ -2139,6 +2073,11 @@ PrepareAndBootKernel (
     return EFI_INVALID_PARAMETER;
   }
 
+#if SKIP_DTBO_APPLY
+  AsciiSPrint (EffectiveDtboDiagnostic, sizeof (EffectiveDtboDiagnostic),
+               "runtime FdtOverlayApply compiled out; using offline-merged vendor_boot DTB");
+  Print (L"[linuxloader] FdtOverlayApply is compiled out (SKIP_DTBO_APPLY=1).\n");
+#else
   if (DtbOverlay != NULL) {
     if (SKIP_DTBO_APPLY) {
       Print (L"[linuxloader] skipping dtbo apply (test mode)\n");
@@ -2192,6 +2131,7 @@ PrepareAndBootKernel (
       }
     }
   }
+#endif
 
   if ((LiveFdt != NULL) && (FdtCheckHeader (LiveFdt) == 0)) {
     Status = MergeLiveFdtRootNode (Fdt, LiveFdt, "memory", TRUE);
@@ -2382,7 +2322,7 @@ PrepareAndBootKernel (
   Print (L"  InitrdEnd  : 0x%lx\n", InitrdEnd);
   Print (L"  Safe DRAM  : [0x%lx,0x%lx) (reserved windows excluded)\n",
          O1S_LINUX_SAFE_DRAM_BASE, O1S_LINUX_SAFE_DRAM_LIMIT);
-  WaitForHandoffKeyOrTimeout ();
+  LogAutomaticHandoff ();
 
   if ((FrameBufferBase != 0) && (FrameBufferSize > 0)) {
     WriteBackInvalidateDataCacheRange ((VOID *)(UINTN)FrameBufferBase, FrameBufferSize);
@@ -2564,10 +2504,6 @@ BootFromAndroidBuffers (
   VOID        *ValidLiveDtbPtr = NULL;
   CONST CHAR8 *DtbSource = NULL;
   UINT32      SelectedDtTableIndex = MAX_UINT32;
-  VOID        *MergedDtbBuffer = NULL;
-  UINTN       MergedDtbBufferSize = 0;
-  VOID        *MergedDtbPtr = NULL;
-  BOOLEAN     UseMergedDtb = FALSE;
   VOID        *SelectedDtbo = NULL;
   UINTN       SelectedDtboSize = 0;
   UINT32      SelectedDtboIndex = MAX_UINT32;
@@ -2614,86 +2550,64 @@ BootFromAndroidBuffers (
     DtbSource = "vendor_boot base DTB";
   }
 
-  // Prefer an already merged DTB exposed by any mounted EFI filesystem.
-  // This is useful for testing the handoff without applying Android DTBOs.
-  Status = ReadFileFromAnyFs (L"\\merged.dtb", &MergedDtbBuffer, &MergedDtbBufferSize);
-  if (!EFI_ERROR (Status)) {
-    MergedDtbPtr = FindValidFdt (MergedDtbBuffer, MergedDtbBufferSize);
-    if (MergedDtbPtr != NULL) {
-      RawDtbAvailableSize = MergedDtbBufferSize -
-                            (UINTN)((UINT8 *)MergedDtbPtr - (UINT8 *)MergedDtbBuffer);
-      RawDtbPtr = MergedDtbPtr;
-      DtbSource = "pre-merged \\merged.dtb";
-      UseMergedDtb = TRUE;
-      AsciiSPrint (VendorDtbDiagnostic, sizeof (VendorDtbDiagnostic),
-                   "pre-merged DTB loaded from EFI filesystem \\merged.dtb");
-      Print (L"[linuxloader] using pre-merged \\merged.dtb: slice=0x%lx totalsize=0x%x\n",
-             (UINT64)RawDtbAvailableSize, (UINT32)FdtTotalSize (RawDtbPtr));
-    } else {
-      Print (L"[linuxloader] ignoring invalid \\merged.dtb on EFI filesystem (size=0x%lx).\n",
-             (UINT64)MergedDtbBufferSize);
-    }
-  } else {
-    Print (L"[linuxloader] no optional \\merged.dtb on mounted EFI filesystems (%r).\n", Status);
-  }
-
-  // A pre-merged DTB can be used even when vendor_boot did not contain a valid base.
+  // vendor_boot already contains the offline-merged DTB table. Use its
+  // selected entry directly; never substitute an external merged.dtb file.
   if (RawDtbPtr == NULL) {
-    Print (L"[LinuxLoader] No clean vendor_boot base FDT or valid \\merged.dtb is available.\n");
+    Print (L"[LinuxLoader] No valid DTB was found in vendor_boot.\n");
     return EFI_NOT_FOUND;
   }
 
-  if (UseMergedDtb) {
-    AsciiSPrint (DtboDiagnostic, sizeof (DtboDiagnostic),
-                 "using pre-merged \\merged.dtb; runtime DTBO application bypassed");
-  } else {
 #if SKIP_DTBO_APPLY
-    AsciiSPrint (DtboDiagnostic, sizeof (DtboDiagnostic),
-                 "runtime DTBO application skipped by SKIP_DTBO_APPLY=1 test mode");
-    Print (L"[linuxloader] skipping dtbo apply (test mode)\n");
+  DtbSource = "vendor_boot pre-merged DTB";
+  AsciiSPrint (DtboDiagnostic, sizeof (DtboDiagnostic),
+               "vendor_boot DTB is pre-merged offline; runtime DTBO application disabled");
+  Print (L"[linuxloader] using pre-merged vendor_boot DTB: table_index=%u available=0x%lx totalsize=0x%x; FdtOverlayApply disabled (SKIP_DTBO_APPLY=1)\n",
+         SelectedDtTableIndex, (UINT64)RawDtbAvailableSize, (UINT32)FdtTotalSize (RawDtbPtr));
+  (VOID)DtboPart;
+  (VOID)DtboPartSz;
+  (VOID)SelectedDtboIndex;
 #else
-    {
-      EFI_STATUS DtboStatus;
+  {
+    EFI_STATUS DtboStatus;
 
-      if (ValidLiveDtbPtr == NULL) {
-        ValidLiveDtbPtr = FindValidFdt (LiveDtbPtr, SBOOT_LIVE_DTB_MAX);
-      }
-
-      if ((DtboPart == NULL) || (DtboPartSz < DT_TABLE_HEADER_MIN_SIZE)) {
-        AsciiSPrint (DtboDiagnostic, sizeof (DtboDiagnostic),
-                     "dtbo partition unavailable; clean vendor_boot base cannot be merged");
-        DtboStatus = EFI_NOT_FOUND;
-      } else if (!IsAndroidDtTable (DtboPart, DtboPartSz)) {
-        AsciiSPrint (DtboDiagnostic, sizeof (DtboDiagnostic),
-                     "dtbo partition does not start with Android DT_TABLE magic");
-        DtboStatus = EFI_UNSUPPORTED;
-      } else {
-        Print (L"[LinuxLoader] Parsing dtbo partition DT_TABLE (partition_bytes=0x%lx).\n",
-               (UINT64)DtboPartSz);
-        DtboStatus = SelectFdtFromAndroidDtTable (
-                       "dtbo",
-                       DtboPart,
-                       DtboPartSz,
-                       ValidLiveDtbPtr,
-                       &SelectedDtbo,
-                       &SelectedDtboSize,
-                       &SelectedDtboIndex,
-                       DtboDiagnostic,
-                       sizeof (DtboDiagnostic)
-                       );
-      }
-
-      if (EFI_ERROR (DtboStatus) || (SelectedDtbo == NULL)) {
-        Print (L"[LinuxLoader] DTBO selection failed (%a, %r); refusing to boot an unmerged vendor_boot base.\n",
-               DtboDiagnostic, DtboStatus);
-        return EFI_ERROR (DtboStatus) ? DtboStatus : EFI_NOT_FOUND;
-      }
-
-      Print (L"[LinuxLoader] Selected o1s DTBO index=%u slice_size=0x%lx; applying to clean vendor_boot base DTB.\n",
-             SelectedDtboIndex, (UINT64)SelectedDtboSize);
+    if (ValidLiveDtbPtr == NULL) {
+      ValidLiveDtbPtr = FindValidFdt (LiveDtbPtr, SBOOT_LIVE_DTB_MAX);
     }
-#endif
+
+    if ((DtboPart == NULL) || (DtboPartSz < DT_TABLE_HEADER_MIN_SIZE)) {
+      AsciiSPrint (DtboDiagnostic, sizeof (DtboDiagnostic),
+                   "dtbo partition unavailable; clean vendor_boot base cannot be merged");
+      DtboStatus = EFI_NOT_FOUND;
+    } else if (!IsAndroidDtTable (DtboPart, DtboPartSz)) {
+      AsciiSPrint (DtboDiagnostic, sizeof (DtboDiagnostic),
+                   "dtbo partition does not start with Android DT_TABLE magic");
+      DtboStatus = EFI_UNSUPPORTED;
+    } else {
+      Print (L"[LinuxLoader] Parsing dtbo partition DT_TABLE (partition_bytes=0x%lx).\n",
+             (UINT64)DtboPartSz);
+      DtboStatus = SelectFdtFromAndroidDtTable (
+                     "dtbo",
+                     DtboPart,
+                     DtboPartSz,
+                     ValidLiveDtbPtr,
+                     &SelectedDtbo,
+                     &SelectedDtboSize,
+                     &SelectedDtboIndex,
+                     DtboDiagnostic,
+                     sizeof (DtboDiagnostic)
+                     );
+    }
+
+    if (EFI_ERROR (DtboStatus) || (SelectedDtbo == NULL)) {
+      Print (L"[LinuxLoader] DTBO selection failed (%a, %r); refusing to boot an unmerged vendor_boot base.\n",
+             DtboDiagnostic, DtboStatus);
+      return EFI_ERROR (DtboStatus) ? DtboStatus : EFI_NOT_FOUND;
+    }
+
+    Print (L"[LinuxLoader] Selected o1s DTBO index=%u slice_size=0x%lx; applying to clean vendor_boot base DTB.\n",
+           SelectedDtboIndex, (UINT64)SelectedDtboSize);
   }
+#endif
 
   if ((UINTN)VndrHdr->VendorRamdiskSize > MAX_UINTN - (UINTN)BootHdr->RamdiskSize) {
     return EFI_BAD_BUFFER_SIZE;
