@@ -26,6 +26,7 @@
 #define ARM64_IMAGE_MAGIC        0x644d5241U
 #define SAMSUNG_DT_HEADER_SIZE   64
 #define FDT_EXTRA_SPACE                 0x3000U
+#define FDT_OVERLAY_EXTRA_SPACE          0x20000U
 #define SBOOT_LIVE_DTB_ADDR             0x9DE40000ULL
 #define SBOOT_LIVE_DTB_MAX              0x00100000U
 #define ARM64_IMAGE_HEADER_SIZE         64U
@@ -577,6 +578,7 @@ ScoreFdtAgainstLiveSbootFdt (
 STATIC
 EFI_STATUS
 SelectFdtFromAndroidDtTable (
+  IN  CONST CHAR8 *TableName,
   IN  VOID    *DtTableBlob,
   IN  UINTN   DtTableBlobSize,
   IN  VOID    *LiveFdt,
@@ -611,7 +613,7 @@ SelectFdtFromAndroidDtTable (
   INT32                   BestScore;
   BOOLEAN                 BestTied;
 
-  if ((DtTableBlob == NULL) || (SelectedFdt == NULL) ||
+  if ((TableName == NULL) || (DtTableBlob == NULL) || (SelectedFdt == NULL) ||
       (SelectedFdtSize == NULL) || (SelectedIndex == NULL) ||
       (Diagnostic == NULL) || (DiagnosticSize == 0))
   {
@@ -651,18 +653,20 @@ SelectFdtFromAndroidDtTable (
     AsciiSPrint (
       Diagnostic,
       DiagnosticSize,
-      "DT_TABLE header bounds invalid: total=0x%x header=0x%x entry_size=0x%x count=%u entries=0x%x blob=0x%lx",
-      TotalSize, HeaderSize, EntrySize, EntryCount, EntriesOffset, (UINT64)DtTableBlobSize
+      "%a DT_TABLE header bounds invalid: total=0x%x header=0x%x entry_size=0x%x count=%u entries=0x%x blob=0x%lx",
+      TableName, TotalSize, HeaderSize, EntrySize, EntryCount, EntriesOffset, (UINT64)DtTableBlobSize
       );
     Print (L"[LinuxLoader] %a\n", Diagnostic);
     return EFI_COMPROMISED_DATA;
   }
 
   EntriesEnd = (UINTN)EntriesOffset + ((UINTN)EntryCount * (UINTN)EntrySize);
-  Print (L"[LinuxLoader] Android DT_TABLE: total=0x%x header=0x%x entry_size=0x%x count=%u entries_offset=0x%x entries_end=0x%lx page_size=0x%x version=%u\n",
+  Print (L"[LinuxLoader] %a DT_TABLE: total=0x%x header=0x%x entry_size=0x%x count=%u entries_offset=0x%x entries_end=0x%lx page_size=0x%x version=%u\n",
+         TableName,
          TotalSize, HeaderSize, EntrySize, EntryCount, EntriesOffset,
          (UINT64)EntriesEnd, ReadBigEndian32 (&Header->PageSize), TableVersion);
-  Print (L"[LinuxLoader] Android DT_TABLE entry scan (candidate offsets are relative to DT_TABLE start):\n");
+  Print (L"[LinuxLoader] %a DT_TABLE entry scan (candidate offsets are relative to DT_TABLE start):\n",
+         TableName);
 
   BestFdt = NULL;
   BestFdtSize = 0;
@@ -690,7 +694,8 @@ SelectFdtFromAndroidDtTable (
       CandidateFdt = ValidateFdtAtAddress ((UINT8 *)DtTableBlob + DtOffset, DtSize);
     }
 
-    Print (L"[LinuxLoader] DT_TABLE[%u]: id=0x%08x rev=0x%08x dt_size=0x%x dt_offset=0x%x custom=[%08x,%08x,%08x,%08x] ",
+    Print (L"[LinuxLoader] %a DT_TABLE[%u]: id=0x%08x rev=0x%08x dt_size=0x%x dt_offset=0x%x custom=[%08x,%08x,%08x,%08x] ",
+           TableName,
            Index, EntryId, EntryRev, DtSize, DtOffset,
            Custom[0], Custom[1], Custom[2], Custom[3]);
 
@@ -734,16 +739,16 @@ SelectFdtFromAndroidDtTable (
 
   if (BestFdt == NULL) {
     AsciiSPrint (Diagnostic, DiagnosticSize,
-                 "DT_TABLE v%u: no valid FDT entry matched (count=%u; live S-Boot FDT %a)",
-                 TableVersion, EntryCount, (LiveFdt != NULL) ? "available" : "unavailable");
+                 "%a DT_TABLE v%u: no valid FDT entry matched (count=%u; live S-Boot FDT %a)",
+                 TableName, TableVersion, EntryCount, (LiveFdt != NULL) ? "available" : "unavailable");
     Print (L"[LinuxLoader] %a\n", Diagnostic);
     return EFI_NOT_FOUND;
   }
 
   if ((EntryCount > 1) && ((BestScore <= 0) || BestTied)) {
     AsciiSPrint (Diagnostic, DiagnosticSize,
-                 "DT_TABLE v%u: ambiguous/no board match across %u entries (best_score=%d tied=%u); refusing arbitrary revision",
-                 TableVersion, EntryCount, BestScore, BestTied ? 1U : 0U);
+                 "%a DT_TABLE v%u: ambiguous/no board match across %u entries (best_score=%d tied=%u); refusing arbitrary revision",
+                 TableName, TableVersion, EntryCount, BestScore, BestTied ? 1U : 0U);
     Print (L"[LinuxLoader] %a\n", Diagnostic);
     return EFI_NOT_FOUND;
   }
@@ -756,13 +761,13 @@ SelectFdtFromAndroidDtTable (
   AsciiSPrint (
     Diagnostic,
     DiagnosticSize,
-    "DT_TABLE v%u selected entry %u/%u id=0x%08x rev=0x%08x dt_size=0x%x score=%d",
-    TableVersion, BestIndex, EntryCount,
+    "%a DT_TABLE v%u selected entry %u/%u id=0x%08x rev=0x%08x dt_size=0x%x score=%d",
+    TableName, TableVersion, BestIndex, EntryCount,
     ReadBigEndian32 (&Entry->Id), ReadBigEndian32 (&Entry->Rev),
     (UINT32)BestFdtSize, BestScore
     );
-  Print (L"[LinuxLoader] DT_TABLE SELECTED: index=%u/%u score=%d slice_size=0x%lx FDT totalsize=0x%x\n",
-         BestIndex, EntryCount, BestScore, (UINT64)BestFdtSize, (UINT32)FdtTotalSize (BestFdt));
+  Print (L"[LinuxLoader] %a DT_TABLE SELECTED: index=%u/%u score=%d slice_size=0x%lx FDT totalsize=0x%x\n",
+         TableName, BestIndex, EntryCount, BestScore, (UINT64)BestFdtSize, (UINT32)FdtTotalSize (BestFdt));
   Print (L"[LinuxLoader] %a\n", Diagnostic);
   return EFI_SUCCESS;
 }
@@ -1643,6 +1648,126 @@ WaitForHandoffKeyOrTimeout (
   }
 
   gBS->CloseEvent (TimerEvent);
+}
+
+
+STATIC
+EFI_STATUS
+MergeMissingFdtNodeContent (
+  IN OUT VOID  *DestinationFdt,
+  IN INT32    DestinationNode,
+  IN VOID     *SourceFdt,
+  IN INT32    SourceNode
+  )
+{
+  INT32 PropertyOffset;
+  INT32 PropertySize;
+  INT32 SourceChild;
+  INT32 DestinationChild;
+  CONST CHAR8 *PropertyName;
+  CONST CHAR8 *ChildName;
+  CONST VOID  *PropertyValue;
+  EFI_STATUS  Status;
+
+  for (PropertyOffset = FdtFirstPropertyOffset (SourceFdt, SourceNode);
+       PropertyOffset >= 0;
+       PropertyOffset = FdtNextPropertyOffset (SourceFdt, PropertyOffset))
+  {
+    PropertyName = NULL;
+    PropertySize = 0;
+    PropertyValue = FdtGetPropertyValueByOffset (
+                      SourceFdt,
+                      PropertyOffset,
+                      &PropertyName,
+                      &PropertySize
+                      );
+    if ((PropertyName == NULL) || (PropertySize < 0) ||
+        ((PropertySize > 0) && (PropertyValue == NULL)))
+    {
+      return EFI_COMPROMISED_DATA;
+    }
+
+    if (FdtGetProp (DestinationFdt, DestinationNode, PropertyName, NULL) == NULL) {
+      if (FdtSetProp (DestinationFdt, DestinationNode, PropertyName,
+                      PropertyValue, (UINT32)PropertySize) != 0)
+      {
+        Print (L"[LinuxLoader] Failed to copy live FDT property %a (size=%d).\n",
+               PropertyName, PropertySize);
+        return EFI_DEVICE_ERROR;
+      }
+    }
+  }
+
+  for (SourceChild = FdtFirstSubnode (SourceFdt, SourceNode);
+       SourceChild >= 0;
+       SourceChild = FdtNextSubnode (SourceFdt, SourceChild))
+  {
+    ChildName = FdtGetName (SourceFdt, SourceChild, NULL);
+    if (ChildName == NULL) {
+      return EFI_COMPROMISED_DATA;
+    }
+
+    DestinationChild = FdtSubnodeOffset (DestinationFdt, DestinationNode, ChildName);
+    if (DestinationChild < 0) {
+      DestinationChild = FdtAddSubnode (DestinationFdt, DestinationNode, ChildName);
+      if (DestinationChild < 0) {
+        Print (L"[LinuxLoader] Failed to add live FDT node %a (%d).\n",
+               ChildName, DestinationChild);
+        return EFI_DEVICE_ERROR;
+      }
+    }
+
+    Status = MergeMissingFdtNodeContent (
+               DestinationFdt, DestinationChild, SourceFdt, SourceChild);
+    if (EFI_ERROR (Status)) {
+      return Status;
+    }
+  }
+
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+MergeLiveFdtRootNode (
+  IN OUT VOID        *DestinationFdt,
+  IN     VOID        *LiveFdt,
+  IN     CONST CHAR8 *NodeName
+  )
+{
+  INT32       LiveNode;
+  INT32       DestinationNode;
+  EFI_STATUS  Status;
+
+  if ((DestinationFdt == NULL) || (LiveFdt == NULL) || (NodeName == NULL)) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  LiveNode = FdtSubnodeOffset (LiveFdt, 0, NodeName);
+  if (LiveNode < 0) {
+    Print (L"[LinuxLoader] S-Boot live FDT has no /%a node to merge.\n", NodeName);
+    return EFI_SUCCESS;
+  }
+
+  DestinationNode = FdtSubnodeOffset (DestinationFdt, 0, NodeName);
+  if (DestinationNode < 0) {
+    DestinationNode = FdtAddSubnode (DestinationFdt, 0, NodeName);
+    if (DestinationNode < 0) {
+      Print (L"[LinuxLoader] Failed to create /%a from S-Boot FDT (%d).\n",
+             NodeName, DestinationNode);
+      return EFI_DEVICE_ERROR;
+    }
+    Print (L"[LinuxLoader] Restoring missing /%a node from S-Boot live FDT.\n", NodeName);
+  } else {
+    Print (L"[LinuxLoader] Verifying /%a and merging missing live properties/children.\n", NodeName);
+  }
+
+  Status = MergeMissingFdtNodeContent (
+             DestinationFdt, DestinationNode, LiveFdt, LiveNode);
+  if (EFI_ERROR (Status)) {
+    Print (L"[LinuxLoader] Failed to preserve S-Boot /%a subtree: %r\n", NodeName, Status);
+  }
+  return Status;
 }
 
 STATIC
