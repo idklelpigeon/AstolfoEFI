@@ -589,6 +589,7 @@ SelectFdtFromAndroidDtTable (
 {
   ANDROID_DT_TABLE_HEADER *Header;
   ANDROID_DT_TABLE_ENTRY  *Entry;
+  UINT8                   *EntryBytes;
   UINT32                  TotalSize;
   UINT32                  HeaderSize;
   UINT32                  EntrySize;
@@ -670,8 +671,6 @@ SelectFdtFromAndroidDtTable (
   BestTied = FALSE;
 
   for (Index = 0; Index < EntryCount; Index++) {
-    UINT8 *EntryBytes;
-
     EntryBytes = (UINT8 *)DtTableBlob + EntriesOffset + ((UINTN)Index * (UINTN)EntrySize);
     Entry = (ANDROID_DT_TABLE_ENTRY *)EntryBytes;
     DtSize = ReadBigEndian32 (&Entry->DtSize);
