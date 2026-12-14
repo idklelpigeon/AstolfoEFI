@@ -135,6 +135,7 @@ typedef struct {
 } ARM64_IMAGE_HEADER;
 
 STATIC CONST CHAR8 *mSbootLiveDtbSource = "not resolved";
+STATIC UINTN        mSbootLiveDtbCapacity = 0;
 
 VOID EFIAPI Arm64MaskInterrupts (VOID);
 VOID EFIAPI Arm64LinuxBoot (
@@ -436,6 +437,8 @@ LocateSbootLiveFdt (
                   );
     if (Candidate != NULL) {
       mSbootLiveDtbSource = "MemoryMapLib: Live DTB reserved region";
+      mSbootLiveDtbCapacity = (UINTN)(Region.Length -
+                                     ((UINT64)(UINTN)Candidate - Region.Address));
       Print (L"[LinuxLoader] S-Boot live DTB resolved from platform memory map: base=0x%lx size=0x%lx totalsize=0x%x.\n",
              Region.Address, Region.Length, (UINT32)FdtTotalSize (Candidate));
       return Candidate;
@@ -450,6 +453,8 @@ LocateSbootLiveFdt (
                 );
   if (Candidate != NULL) {
     mSbootLiveDtbSource = "fixed Exynos S-Boot address";
+    mSbootLiveDtbCapacity = (UINTN)(SBOOT_LIVE_DTB_MAX -
+                                   ((UINT64)(UINTN)Candidate - SBOOT_LIVE_DTB_ADDR));
     Print (L"[LinuxLoader] S-Boot live DTB found at reserved address 0x%lx (totalsize=0x%x).\n",
            (UINT64)(UINTN)Candidate, (UINT32)FdtTotalSize (Candidate));
     return Candidate;
@@ -474,6 +479,7 @@ LocateSbootLiveFdt (
                     );
       if (Candidate != NULL) {
         mSbootLiveDtbSource = "EFI configuration table: FDT GUID";
+        mSbootLiveDtbCapacity = FdtTotalSize (Candidate);
         Print (L"[LinuxLoader] S-Boot live DTB found in EFI configuration table at 0x%lx (totalsize=0x%x).\n",
                (UINT64)(UINTN)Candidate, (UINT32)FdtTotalSize (Candidate));
         return Candidate;
@@ -1614,6 +1620,7 @@ ValidatePayloadPlacement (
   UINT64 KernelLoadAddress;
   UINT64 KernelEnd;
   UINT64 KernelAllocationSize;
+  UINT64 KernelAlignedRangeSize;
   UINT64 InitrdStart = 0;
   UINT64 InitrdEnd   = 0;
   UINT64 FdtStart;
@@ -1642,7 +1649,13 @@ ValidatePayloadPlacement (
 
   KernelAllocationSize = (KernelSize + EFI_PAGE_SIZE - 1) &
                          ~((UINT64)EFI_PAGE_SIZE - 1);
-  if (!IsWithinSafeLowDram (KernelLoadAddress, KernelAllocationSize)) {
+  if (TextOffset > MAX_UINT64 - KernelAllocationSize) {
+    return EFI_INVALID_PARAMETER;
+  }
+  KernelAlignedRangeSize = TextOffset + KernelAllocationSize;
+  if (!IsWithinSafeLowDram (KernelLoadAddress, KernelAllocationSize) ||
+      !IsWithinSafeLowDram (KernelBase, KernelAlignedRangeSize))
+  {
     Print (L"[LinuxLoader] Kernel Image pages are not inside safe low DRAM.\n");
     return EFI_ACCESS_DENIED;
   }
@@ -1703,16 +1716,18 @@ ValidatePayloadPlacement (
 
   // The kernel allocation starts at KernelEntry; the text_offset prefix
   // is not part of the kernel's writable range.
-  if (RangesOverlap (KernelLoadAddress, KernelAllocationSize, FdtStart, DeviceTreeSize))
+  if (RangesOverlap (KernelBase, KernelAlignedRangeSize, FdtStart, DeviceTreeSize) ||
+      RangesOverlap (KernelLoadAddress, KernelAllocationSize, FdtStart, DeviceTreeSize))
   {
-    Print (L"[LinuxLoader] DTB overlaps the kernel Image allocation.\n");
+    Print (L"[LinuxLoader] DTB overlaps the aligned kernel/Image allocation span.\n");
     return EFI_ACCESS_DENIED;
   }
 
   if (InitrdBuffer != NULL) {
-    if (RangesOverlap (KernelLoadAddress, KernelAllocationSize, InitrdStart, InitrdSize))
+    if (RangesOverlap (KernelBase, KernelAlignedRangeSize, InitrdStart, InitrdSize) ||
+        RangesOverlap (KernelLoadAddress, KernelAllocationSize, InitrdStart, InitrdSize))
     {
-      Print (L"[LinuxLoader] Ramdisk overlaps the kernel Image allocation.\n");
+      Print (L"[LinuxLoader] Ramdisk overlaps the aligned kernel/Image allocation span.\n");
       return EFI_ACCESS_DENIED;
     }
     if (RangesOverlap (InitrdStart, InitrdSize, FdtStart, DeviceTreeSize)) {
@@ -2505,12 +2520,13 @@ PrepareAndBootKernel (
     UINTN LiveFdtCapacity;
 
     Fdt = LiveFdt;
-    LiveFdtCapacity = SBOOT_LIVE_DTB_MAX;
-    if (((UINT64)(UINTN)LiveFdt >= SBOOT_LIVE_DTB_ADDR) &&
-        ((UINT64)(UINTN)LiveFdt < (SBOOT_LIVE_DTB_ADDR + SBOOT_LIVE_DTB_MAX)))
-    {
-      LiveFdtCapacity = (UINTN)(SBOOT_LIVE_DTB_ADDR + SBOOT_LIVE_DTB_MAX -
-                                (UINT64)(UINTN)LiveFdt);
+    LiveFdtCapacity = mSbootLiveDtbCapacity;
+    if (LiveFdtCapacity < LiveFdtSize) {
+      LiveFdtCapacity = LiveFdtSize;
+    }
+    if (LiveFdtCapacity == 0) {
+      Print (L"[LinuxLoader] No writable capacity is known for the S-Boot live DTB.\n");
+      return EFI_BAD_BUFFER_SIZE;
     }
 
     Status = UpdateLiveDtbInitrdBoundsDirect (
