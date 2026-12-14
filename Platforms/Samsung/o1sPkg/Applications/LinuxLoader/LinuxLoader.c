@@ -1,11 +1,12 @@
 #include <Uefi.h>
 #include <Library/BaseLib.h>
 #include <Library/BaseMemoryLib.h>
+#include <Library/CacheMaintenanceLib.h>
 #include <Library/MemoryAllocationLib.h>
+#include <Library/PcdLib.h>
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/UefiApplicationEntryPoint.h>
 #include <Library/UefiLib.h>
-#include <Library/DevicePathLib.h>
 #include <Library/PrintLib.h>
 #include <Library/FdtLib.h>
 #include <Library/FileHandleLib.h>
@@ -13,7 +14,6 @@
 #include <Protocol/BlockIo.h>
 #include <Protocol/PartitionInfo.h>
 #include <Protocol/SimpleFileSystem.h>
-#include <Protocol/LoadedImage.h>
 #include <Guid/Fdt.h>
 
 #define ANDROID_BOOT_MAGIC       "ANDROID!"
@@ -22,9 +22,13 @@
 #define VENDOR_BOOT_MAGIC_SIZE   8
 #define ARM64_IMAGE_MAGIC        0x644d5241U
 #define SAMSUNG_DT_HEADER_SIZE   64
-#define FDT_EXTRA_SPACE          0x3000
-#define SBOOT_LIVE_DTB_ADDR      0x9DE40000ULL
-#define SBOOT_LIVE_DTB_MAX       0x00100000U
+#define FDT_EXTRA_SPACE                 0x3000U
+#define SBOOT_LIVE_DTB_ADDR             0x9DE40000ULL
+#define SBOOT_LIVE_DTB_MAX              0x00100000U
+#define ARM64_IMAGE_HEADER_SIZE         64U
+#define ARM64_KERNEL_ALIGNMENT         0x00200000ULL
+#define ARM64_INITRD_WINDOW_ALIGNMENT  0x40000000ULL
+#define ARM64_INITRD_WINDOW_MAX_SIZE   0x800000000ULL
 
 #pragma pack(1)
 typedef struct {
@@ -53,11 +57,23 @@ typedef struct {
   UINT64  DtbAddr;
 } VENDOR_BOOT_HDR_V3;
 
-typedef struct {
-  MEMMAP_DEVICE_PATH        Node1;
-  EFI_DEVICE_PATH_PROTOCOL  End;
-} KERNEL_MEM_DEVICE_PATH;
 #pragma pack()
+
+typedef struct {
+  UINT32  Code0;
+  UINT32  Code1;
+  UINT64  TextOffset;
+  UINT64  ImageSize;
+  UINT64  Flags;
+  UINT64  Reserved2;
+  UINT64  Reserved3;
+  UINT64  Reserved4;
+  UINT32  Magic;
+  UINT32  Reserved5;
+} ARM64_IMAGE_HEADER;
+
+VOID EFIAPI Arm64MaskInterrupts (VOID);
+VOID EFIAPI Arm64LinuxBoot (IN VOID *KernelEntry, IN VOID *DeviceTree);
 
 STATIC
 VOID
@@ -283,13 +299,15 @@ FindValidFdt (
     return NULL;
   }
 
-  if (FdtCheckHeader (Blob) == 0) {
+  if ((FdtCheckHeader (Blob) == 0) && (FdtTotalSize (Blob) <= BlobSize)) {
     return Blob;
   }
 
   if (BlobSize > SAMSUNG_DT_HEADER_SIZE + 40) {
     VOID *OffsetBlob = (UINT8 *)Blob + SAMSUNG_DT_HEADER_SIZE;
-    if (FdtCheckHeader (OffsetBlob) == 0) {
+    if ((FdtCheckHeader (OffsetBlob) == 0) &&
+        (FdtTotalSize (OffsetBlob) <= BlobSize - SAMSUNG_DT_HEADER_SIZE))
+    {
       return OffsetBlob;
     }
   }
@@ -360,9 +378,239 @@ PatchMemoryNodeFromUefiMap (
   return EFI_SUCCESS;
 }
 
+
+STATIC
+EFI_STATUS
+AllocateLinuxKernelImage (
+  IN CONST VOID *SourceImage,
+  IN UINTN SourceSize,
+  OUT VOID **KernelImage,
+  OUT UINTN *KernelMemorySize,
+  OUT UINT64 *TextOffset,
+  OUT UINT64 *ImageSize,
+  OUT UINT64 *KernelBase
+  )
+{
+  EFI_STATUS Status;
+  ARM64_IMAGE_HEADER *Header;
+  UINT64 RequiredImageSize, AllocationSize, AllocationBytes;
+  UINT64 DramBase, BestBase, RegionStart, RegionEnd, CandidateBase;
+  EFI_PHYSICAL_ADDRESS AllocationBase;
+  EFI_MEMORY_DESCRIPTOR *MemoryMap;
+  UINTN MapSize, MapKey, DescriptorSize, EntryCount, Pages, Index;
+  UINT32 DescriptorVersion;
+
+  if ((SourceImage == NULL) || (KernelImage == NULL) ||
+      (KernelMemorySize == NULL) || (TextOffset == NULL) ||
+      (ImageSize == NULL) || (KernelBase == NULL) ||
+      (SourceSize < ARM64_IMAGE_HEADER_SIZE)) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  Header = (ARM64_IMAGE_HEADER *)(UINTN)SourceImage;
+  if (Header->Magic != ARM64_IMAGE_MAGIC) {
+    Print (L"[LinuxLoader] Invalid ARM64 Image magic: 0x%08x\n", Header->Magic);
+    return EFI_UNSUPPORTED;
+  }
+
+  *TextOffset = Header->TextOffset;
+  *ImageSize = Header->ImageSize;
+  if (*ImageSize == 0) {
+    Print (L"[LinuxLoader] image_size=0 legacy Image cannot be safely sized for BSS.\n");
+    return EFI_UNSUPPORTED;
+  }
+  if ((Header->Flags & BIT0) != 0) {
+    Print (L"[LinuxLoader] Big-endian ARM64 kernel is unsupported.\n");
+    return EFI_UNSUPPORTED;
+  }
+  if ((*TextOffset & (EFI_PAGE_SIZE - 1)) != 0) {
+    Print (L"[LinuxLoader] Invalid text_offset alignment: 0x%lx\n", *TextOffset);
+    return EFI_UNSUPPORTED;
+  }
+
+  RequiredImageSize = (*ImageSize > SourceSize) ? *ImageSize : SourceSize;
+  if (*TextOffset > MAX_UINT64 - RequiredImageSize) {
+    return EFI_BAD_BUFFER_SIZE;
+  }
+  AllocationSize = *TextOffset + RequiredImageSize;
+  if (AllocationSize > (MAX_UINTN - EFI_PAGE_SIZE)) {
+    return EFI_BAD_BUFFER_SIZE;
+  }
+
+  Pages = (UINTN)((AllocationSize + EFI_PAGE_SIZE - 1) / EFI_PAGE_SIZE);
+  if (Pages == 0) {
+    return EFI_BAD_BUFFER_SIZE;
+  }
+  AllocationBytes = (UINT64)Pages * EFI_PAGE_SIZE;
+  DramBase = FixedPcdGet64 (PcdSystemMemoryBase);
+  BestBase = MAX_UINT64;
+
+  MapSize = 0;
+  Status = gBS->GetMemoryMap (&MapSize, NULL, &MapKey, &DescriptorSize, &DescriptorVersion);
+  if ((Status != EFI_BUFFER_TOO_SMALL) || (DescriptorSize == 0)) {
+    return EFI_ERROR (Status) ? Status : EFI_DEVICE_ERROR;
+  }
+  if (MapSize > MAX_UINTN - 0x2000) {
+    return EFI_OUT_OF_RESOURCES;
+  }
+
+  MapSize += 0x2000;
+  MemoryMap = AllocatePool (MapSize);
+  if (MemoryMap == NULL) {
+    return EFI_OUT_OF_RESOURCES;
+  }
+  Status = gBS->GetMemoryMap (&MapSize, MemoryMap, &MapKey, &DescriptorSize, &DescriptorVersion);
+  if (EFI_ERROR (Status) || (DescriptorSize < sizeof (EFI_MEMORY_DESCRIPTOR))) {
+    FreePool (MemoryMap);
+    return EFI_ERROR (Status) ? Status : EFI_DEVICE_ERROR;
+  }
+
+  EntryCount = MapSize / DescriptorSize;
+  for (Index = 0; Index < EntryCount; Index++) {
+    EFI_MEMORY_DESCRIPTOR *Descriptor = (EFI_MEMORY_DESCRIPTOR *)((UINT8 *)MemoryMap + Index * DescriptorSize);
+    if ((Descriptor->Type != EfiConventionalMemory) || (Descriptor->NumberOfPages == 0) ||
+        (Descriptor->NumberOfPages > (MAX_UINT64 / EFI_PAGE_SIZE))) {
+      continue;
+    }
+
+    RegionStart = (Descriptor->PhysicalStart > DramBase) ? Descriptor->PhysicalStart : DramBase;
+    RegionEnd = Descriptor->PhysicalStart + Descriptor->NumberOfPages * EFI_PAGE_SIZE;
+    if ((RegionEnd < Descriptor->PhysicalStart) ||
+        (RegionStart > MAX_UINT64 - (ARM64_KERNEL_ALIGNMENT - 1))) {
+      continue;
+    }
+
+    CandidateBase = (RegionStart + ARM64_KERNEL_ALIGNMENT - 1) & ~(ARM64_KERNEL_ALIGNMENT - 1);
+    if ((CandidateBase < RegionStart) || (CandidateBase > RegionEnd) ||
+        (AllocationBytes > RegionEnd - CandidateBase)) {
+      continue;
+    }
+    if (CandidateBase < BestBase) {
+      BestBase = CandidateBase;
+    }
+  }
+
+  FreePool (MemoryMap);
+  if (BestBase == MAX_UINT64) {
+    Print (L"[LinuxLoader] No conventional DRAM range can hold the kernel allocation.\n");
+    return EFI_OUT_OF_RESOURCES;
+  }
+
+  AllocationBase = BestBase;
+  Status = gBS->AllocatePages (AllocateAddress, EfiLoaderData, Pages, &AllocationBase);
+  if (EFI_ERROR (Status)) {
+    Print (L"[LinuxLoader] AllocateAddress(0x%lx, %u pages) failed: %r\n", BestBase, (UINT32)Pages, Status);
+    return Status;
+  }
+
+  *KernelImage = (VOID *)(UINTN)(AllocationBase + *TextOffset);
+  CopyMem (*KernelImage, SourceImage, SourceSize);
+  if (*ImageSize > SourceSize) {
+    ZeroMem ((UINT8 *)*KernelImage + SourceSize, (UINTN)(*ImageSize - SourceSize));
+  }
+
+  *KernelMemorySize = (UINTN)RequiredImageSize;
+  *KernelBase = BestBase;
+  Print (L"[LinuxLoader] ARM64 Image: text_offset=0x%lx image_size=0x%lx flags=0x%lx\n",
+         *TextOffset, *ImageSize, Header->Flags);
+  Print (L"[LinuxLoader] Kernel placement: 2MiB base=0x%lx Image=0x%lx reserved=0x%lx\n",
+         BestBase, (UINT64)(UINTN)*KernelImage, RequiredImageSize);
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+ValidateInitrdPlacement (
+  IN EFI_PHYSICAL_ADDRESS KernelAddress,
+  IN UINTN KernelSize,
+  IN VOID *InitrdBuffer,
+  IN UINTN InitrdSize
+  )
+{
+  UINT64 KernelEnd, InitrdStart, InitrdEnd, WindowBase, RangeEnd, InitrdWindowBase;
+
+  if ((KernelSize == 0) || (KernelAddress > MAX_UINT64 - KernelSize)) {
+    return EFI_INVALID_PARAMETER;
+  }
+  KernelEnd = KernelAddress + KernelSize;
+  WindowBase = KernelAddress & ~(ARM64_INITRD_WINDOW_ALIGNMENT - 1);
+  if ((InitrdBuffer == NULL) || (InitrdSize == 0)) {
+    return EFI_SUCCESS;
+  }
+
+  InitrdStart = (UINT64)(UINTN)InitrdBuffer;
+  if (InitrdStart > MAX_UINT64 - InitrdSize) {
+    return EFI_INVALID_PARAMETER;
+  }
+  InitrdEnd = InitrdStart + InitrdSize;
+  InitrdWindowBase = InitrdStart & ~(ARM64_INITRD_WINDOW_ALIGNMENT - 1);
+  if (InitrdWindowBase < WindowBase) {
+    WindowBase = InitrdWindowBase;
+  }
+
+  RangeEnd = (KernelEnd > InitrdEnd) ? KernelEnd : InitrdEnd;
+  if ((RangeEnd < WindowBase) || ((RangeEnd - WindowBase) > ARM64_INITRD_WINDOW_MAX_SIZE)) {
+    Print (L"[LinuxLoader] Kernel/initrd exceed the ARM64 1GiB-aligned, <=32GiB window.\n");
+    return EFI_UNSUPPORTED;
+  }
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
+ExitBootServicesWithRetry (
+  IN EFI_HANDLE ImageHandle
+  )
+{
+  EFI_STATUS Status;
+  EFI_MEMORY_DESCRIPTOR *MemoryMap;
+  UINTN MapSize, MapKey, DescriptorSize, Attempt, CurrentMapSize;
+  UINT32 DescriptorVersion;
+
+  MapSize = 0;
+  Status = gBS->GetMemoryMap (&MapSize, NULL, &MapKey, &DescriptorSize, &DescriptorVersion);
+  if ((Status != EFI_BUFFER_TOO_SMALL) || (DescriptorSize == 0)) {
+    return EFI_ERROR (Status) ? Status : EFI_DEVICE_ERROR;
+  }
+  if (MapSize > MAX_UINTN - 0x2000) {
+    return EFI_OUT_OF_RESOURCES;
+  }
+
+  MapSize += 0x2000;
+  MemoryMap = AllocatePool (MapSize);
+  if (MemoryMap == NULL) {
+    return EFI_OUT_OF_RESOURCES;
+  }
+
+  for (Attempt = 0; Attempt < 2; Attempt++) {
+    CurrentMapSize = MapSize;
+    Status = gBS->GetMemoryMap (&CurrentMapSize, MemoryMap, &MapKey, &DescriptorSize, &DescriptorVersion);
+    if (EFI_ERROR (Status)) {
+      FreePool (MemoryMap);
+      return Status;
+    }
+
+    Status = gBS->ExitBootServices (ImageHandle, MapKey);
+    if (!EFI_ERROR (Status)) {
+      // Retain the map buffer; Boot Services are no longer available to free it.
+      return EFI_SUCCESS;
+    }
+    if ((Status != EFI_INVALID_PARAMETER) || (Attempt != 0)) {
+      FreePool (MemoryMap);
+      return Status;
+    }
+
+    // Retry once with an updated key from the next GetMemoryMap call.
+  }
+
+  FreePool (MemoryMap);
+  return Status;
+}
+
 STATIC
 EFI_STATUS
 PrepareAndBootKernel (
+  IN EFI_HANDLE   ImageHandle,
   IN VOID         *KernelBuf,
   IN UINTN        KernelSize,
   IN VOID         *RawFdt,
@@ -373,19 +621,55 @@ PrepareAndBootKernel (
   )
 {
   EFI_STATUS  Status;
+  VOID        *KernelImage;
+  UINTN       KernelMemorySize;
+  UINT64      TextOffset;
+  UINT64      ImageSize;
+  UINT64      KernelBase;
+  UINTN       RawFdtSize;
+  UINTN       NewFdtSize;
+  UINTN       FdtBufferSize;
+  VOID        *Fdt;
+  INTN        Chosen;
 
-  if (KernelSize < 0x40 || *(UINT32 *)((UINT8 *)KernelBuf + 0x38) != ARM64_IMAGE_MAGIC) {
-    Print (L"[LinuxLoader] ERROR: Kernel is not an uncompressed ARM64 Image.\n");
-    return EFI_UNSUPPORTED;
+  Status = AllocateLinuxKernelImage (
+             KernelBuf,
+             KernelSize,
+             &KernelImage,
+             &KernelMemorySize,
+             &TextOffset,
+             &ImageSize,
+             &KernelBase
+             );
+  if (EFI_ERROR (Status)) {
+    return Status;
   }
 
-  UINTN NewFdtSize = (UINTN)FdtTotalSize (RawFdt) + FDT_EXTRA_SPACE;
-  VOID  *Fdt       = AllocatePages (EFI_SIZE_TO_PAGES (NewFdtSize));
+  if ((RawFdt == NULL) || (FdtCheckHeader (RawFdt) != 0)) {
+    Print (L"[LinuxLoader] Invalid input DTB.\n");
+    return EFI_INVALID_PARAMETER;
+  }
+
+  RawFdtSize = FdtTotalSize (RawFdt);
+  if ((RawFdtSize < 40) || (RawFdtSize > (0x00200000U - FDT_EXTRA_SPACE))) {
+    Print (L"[LinuxLoader] DTB size is invalid or exceeds the 2MiB ARM64 limit: 0x%x\n", (UINT32)RawFdtSize);
+    return EFI_BAD_BUFFER_SIZE;
+  }
+
+  NewFdtSize = RawFdtSize + FDT_EXTRA_SPACE;
+  FdtBufferSize = EFI_PAGES_TO_SIZE (EFI_SIZE_TO_PAGES (NewFdtSize));
+  Fdt = AllocatePages (EFI_SIZE_TO_PAGES (NewFdtSize));
   if (Fdt == NULL) {
     return EFI_OUT_OF_RESOURCES;
   }
 
   if (FdtOpenInto (RawFdt, Fdt, (INT32)NewFdtSize) != 0) {
+    Print (L"[LinuxLoader] FdtOpenInto failed.\n");
+    return EFI_INVALID_PARAMETER;
+  }
+
+  if (((UINTN)Fdt & 7U) != 0) {
+    Print (L"[LinuxLoader] Allocated DTB is not 8-byte aligned.\n");
     return EFI_INVALID_PARAMETER;
   }
 
@@ -398,7 +682,7 @@ PrepareAndBootKernel (
     }
   }
 
-  INTN Chosen = FdtSubnodeOffset (Fdt, 0, "chosen");
+  Chosen = FdtSubnodeOffset (Fdt, 0, "chosen");
   if (Chosen < 0) {
     Chosen = FdtAddSubnode (Fdt, 0, "chosen");
   }
@@ -427,16 +711,58 @@ PrepareAndBootKernel (
   }
 
   if (MergedCmdline[0] != '\0') {
-    FdtSetProp (Fdt, Chosen, "bootargs", MergedCmdline, (INT32)AsciiStrSize (MergedCmdline));
+    if (FdtSetProp (Fdt, Chosen, "bootargs", MergedCmdline, (INT32)AsciiStrSize (MergedCmdline)) != 0) {
+      Print (L"[LinuxLoader] Failed to set /chosen/bootargs.\n");
+      return EFI_DEVICE_ERROR;
+    }
   }
 
-  if (InitrdBuf != NULL && InitrdSize > 0) {
-    FdtSetPropU64 (Fdt, Chosen, "linux,initrd-start", (UINT64)(UINTN)InitrdBuf);
-    FdtSetPropU64 (Fdt, Chosen, "linux,initrd-end", (UINT64)(UINTN)InitrdBuf + InitrdSize);
+  if ((InitrdBuf != NULL) && (InitrdSize > 0)) {
+    UINT64 InitrdStart, InitrdEnd, ExpectedValue;
+    INT32 PropertySize;
+    CONST VOID *Property;
+
+    Status = ValidateInitrdPlacement ((EFI_PHYSICAL_ADDRESS)(UINTN)KernelImage,
+                                      KernelMemorySize, InitrdBuf, InitrdSize);
+    if (EFI_ERROR (Status)) {
+      return Status;
+    }
+
+    InitrdStart = (UINT64)(UINTN)InitrdBuf;
+    if (InitrdStart > MAX_UINT64 - InitrdSize) {
+      return EFI_INVALID_PARAMETER;
+    }
+    InitrdEnd = InitrdStart + InitrdSize;
+
+    if ((FdtSetPropU64 (Fdt, Chosen, "linux,initrd-start", InitrdStart) != 0) ||
+        (FdtSetPropU64 (Fdt, Chosen, "linux,initrd-end", InitrdEnd) != 0)) {
+      Print (L"[LinuxLoader] Failed to set /chosen initrd bounds.\n");
+      return EFI_DEVICE_ERROR;
+    }
+
+    Property = FdtGetProp (Fdt, Chosen, "linux,initrd-start", &PropertySize);
+    ExpectedValue = CpuToFdt64 (InitrdStart);
+    if ((Property == NULL) || (PropertySize != sizeof (UINT64)) ||
+        (CompareMem (Property, &ExpectedValue, sizeof (UINT64)) != 0)) {
+      Print (L"[LinuxLoader] /chosen/linux,initrd-start verification failed.\n");
+      return EFI_DEVICE_ERROR;
+    }
+
+    Property = FdtGetProp (Fdt, Chosen, "linux,initrd-end", &PropertySize);
+    ExpectedValue = CpuToFdt64 (InitrdEnd);
+    if ((Property == NULL) || (PropertySize != sizeof (UINT64)) ||
+        (CompareMem (Property, &ExpectedValue, sizeof (UINT64)) != 0)) {
+      Print (L"[LinuxLoader] /chosen/linux,initrd-end verification failed.\n");
+      return EFI_DEVICE_ERROR;
+    }
+    Print (L"[LinuxLoader] Initrd: [0x%lx, 0x%lx)\n", InitrdStart, InitrdEnd);
   } else {
     FdtDelProp (Fdt, Chosen, "linux,initrd-start");
     FdtDelProp (Fdt, Chosen, "linux,initrd-end");
   }
+
+  Print (L"[LinuxLoader] Raw ARM64 handoff: kernel=0x%lx dtb=0x%lx\n",
+         (UINT64)(UINTN)KernelImage, (UINT64)(UINTN)Fdt);
 
   Status = gBS->InstallConfigurationTable (&gFdtTableGuid, Fdt);
   if (EFI_ERROR (Status)) {
@@ -444,45 +770,22 @@ PrepareAndBootKernel (
     return Status;
   }
 
-  KERNEL_MEM_DEVICE_PATH KernelDp = {
-    {
-      { HARDWARE_DEVICE_PATH, HW_MEMMAP_DP, { sizeof (MEMMAP_DEVICE_PATH), 0 } },
-      EfiLoaderCode,
-      (EFI_PHYSICAL_ADDRESS)(UINTN)KernelBuf,
-      (EFI_PHYSICAL_ADDRESS)(UINTN)KernelBuf + KernelSize
-    },
-    { END_DEVICE_PATH_TYPE, END_ENTIRE_DEVICE_PATH_SUBTYPE, { sizeof (EFI_DEVICE_PATH_PROTOCOL), 0 } }
-  };
-
-  EFI_HANDLE KernelHandle = NULL;
-  Status = gBS->LoadImage (
-                  TRUE,
-                  gImageHandle,
-                  (EFI_DEVICE_PATH_PROTOCOL *)&KernelDp,
-                  KernelBuf,
-                  KernelSize,
-                  &KernelHandle
-                  );
+  Status = ExitBootServicesWithRetry (ImageHandle);
   if (EFI_ERROR (Status)) {
-    Print (L"[LinuxLoader] LoadImage failed: %r\n", Status);
+    Print (L"[LinuxLoader] ExitBootServices failed: %r\n", Status);
     return Status;
   }
 
-  if (MergedCmdline[0] != '\0') {
-    EFI_LOADED_IMAGE_PROTOCOL *LoadedImage = NULL;
-    if (!EFI_ERROR (gBS->HandleProtocol (KernelHandle, &gEfiLoadedImageProtocolGuid, (VOID **)&LoadedImage))) {
-      UINTN  OptLen  = AsciiStrLen (MergedCmdline) + 1;
-      CHAR16 *OptStr = AllocateZeroPool (OptLen * sizeof (CHAR16));
-      if (OptStr != NULL) {
-        AsciiStrToUnicodeStrS (MergedCmdline, OptStr, OptLen);
-        LoadedImage->LoadOptions     = OptStr;
-        LoadedImage->LoadOptionsSize = (UINT32)(StrLen (OptStr) * sizeof (CHAR16));
-      }
-    }
+  Arm64MaskInterrupts ();
+  WriteBackInvalidateDataCacheRange (KernelImage, KernelMemorySize);
+  if ((InitrdBuf != NULL) && (InitrdSize > 0)) {
+    WriteBackInvalidateDataCacheRange (InitrdBuf, InitrdSize);
   }
+  WriteBackInvalidateDataCacheRange (Fdt, FdtBufferSize);
 
-  Print (L"[LinuxLoader] Jumping to Linux ARM64 EFI Stub...\n");
-  return gBS->StartImage (KernelHandle, NULL, NULL);
+  Arm64LinuxBoot (KernelImage, Fdt);
+  CpuDeadLoop ();
+  return EFI_DEVICE_ERROR;
 }
 
 STATIC
@@ -512,6 +815,7 @@ IsValidAndroidV3BootImg (
 STATIC
 EFI_STATUS
 BootFromAndroidBuffers (
+  IN EFI_HANDLE ImageHandle,
   IN VOID   *BootPart,
   IN UINTN  BootPartSz,
   IN VOID   *VndrPart,
@@ -534,12 +838,41 @@ BootFromAndroidBuffers (
     return EFI_UNSUPPORTED;
   }
 
-  UINTN PageSize     = 4096;
-  UINTN VndrPageSize = VndrHdr->PageSize;
-  UINTN KernelOffset = PageSize;
-  UINTN BootRdOffset = KernelOffset + ALIGN_VALUE (BootHdr->KernelSize, PageSize);
-  UINTN VndrRdOffset = ALIGN_VALUE (VndrHdr->HeaderSize, VndrPageSize);
-  UINTN DtbOffset    = VndrRdOffset + ALIGN_VALUE (VndrHdr->VendorRamdiskSize, VndrPageSize);
+  UINTN PageSize;
+  UINTN VndrPageSize;
+  UINTN KernelOffset;
+  UINTN BootRdOffset;
+  UINTN VndrRdOffset;
+  UINTN DtbOffset;
+
+  if ((VndrHdr->PageSize == 0) ||
+      ((VndrHdr->PageSize & (VndrHdr->PageSize - 1)) != 0) ||
+      (VndrHdr->PageSize > 0x00100000U) ||
+      (VndrHdr->HeaderSize < sizeof (VENDOR_BOOT_HDR_V3)) ||
+      (VndrHdr->HeaderSize > VndrPartSz)) {
+    Print (L"[LinuxLoader] Invalid vendor_boot page/header size.\n");
+    return EFI_UNSUPPORTED;
+  }
+
+  PageSize = 4096;
+  VndrPageSize = VndrHdr->PageSize;
+  KernelOffset = PageSize;
+  BootRdOffset = KernelOffset + ALIGN_VALUE (BootHdr->KernelSize, PageSize);
+  VndrRdOffset = ALIGN_VALUE (VndrHdr->HeaderSize, VndrPageSize);
+
+  if ((BootRdOffset > BootPartSz) ||
+      (BootHdr->RamdiskSize > (BootPartSz - BootRdOffset)) ||
+      (VndrRdOffset > VndrPartSz) ||
+      (VndrHdr->VendorRamdiskSize > (VndrPartSz - VndrRdOffset))) {
+    Print (L"[LinuxLoader] boot/vendor ramdisk lies outside its partition buffer.\n");
+    return EFI_BAD_BUFFER_SIZE;
+  }
+
+  DtbOffset = VndrRdOffset + ALIGN_VALUE (VndrHdr->VendorRamdiskSize, VndrPageSize);
+  if ((DtbOffset > VndrPartSz) || (VndrHdr->DtbSize > (VndrPartSz - DtbOffset))) {
+    Print (L"[LinuxLoader] vendor_boot DTB lies outside its partition buffer.\n");
+    return EFI_BAD_BUFFER_SIZE;
+  }
 
   VOID  *KernelPtr = (UINT8 *)BootPart + KernelOffset;
   VOID  *BootRdPtr = (UINT8 *)BootPart + BootRdOffset;
@@ -587,6 +920,7 @@ BootFromAndroidBuffers (
          BootHdr->KernelSize, (UINT32)TotalRdSize, FdtTotalSize (RawDtbPtr));
 
   return PrepareAndBootKernel (
+           ImageHandle,
            KernelPtr,
            BootHdr->KernelSize,
            RawDtbPtr,
@@ -600,7 +934,7 @@ BootFromAndroidBuffers (
 STATIC
 EFI_STATUS
 RunLoader (
-  VOID
+  IN EFI_HANDLE ImageHandle
   )
 {
   EFI_STATUS  Status;
@@ -629,7 +963,7 @@ RunLoader (
       Print (L"[LinuxLoader] Booting unpacked FAT32 \\EFI\\Linux\\Image\n");
       ReadFileFromAnyFs (L"\\EFI\\Linux\\initrd.img", &InitrdBuf, &InitrdSize);
       ReadFileFromAnyFs (L"\\EFI\\Linux\\cmdline.txt", &CmdBuf, &CmdSize);
-      return PrepareAndBootKernel (KernelBuf, KernelSize, ValidDtb, InitrdBuf, InitrdSize, (CONST CHAR8 *)CmdBuf, TRUE);
+      return PrepareAndBootKernel (ImageHandle, KernelBuf, KernelSize, ValidDtb, InitrdBuf, InitrdSize, (CONST CHAR8 *)CmdBuf, TRUE);
     }
   }
 
@@ -645,7 +979,7 @@ RunLoader (
   // 2. Check FAT32 / USB for \EFI\Linux\boot.img
   if (!EFI_ERROR (ReadFileFromAnyFs (L"\\EFI\\Linux\\boot.img", &BootPart, &BootPartSz))) {
     Print (L"[LinuxLoader] Booting FAT32 \\EFI\\Linux\\boot.img + vendor_boot\n");
-    return BootFromAndroidBuffers (BootPart, BootPartSz, VndrPart, VndrPartSz);
+    return BootFromAndroidBuffers (ImageHandle, BootPart, BootPartSz, VndrPart, VndrPartSz);
   }
 
   // 3. Check alternate UFS partitions (never 'boot', since UEFI resides there)
@@ -656,7 +990,7 @@ RunLoader (
     if (!EFI_ERROR (ReadGptPartition (AltPartitions[i], 64 * SIZE_1MB, &BootPart, &BootPartSz))) {
       if (IsValidAndroidV3BootImg (BootPart, BootPartSz)) {
         Print (L"[LinuxLoader] Booting UFS '%s' + vendor_boot\n", AltPartitions[i]);
-        return BootFromAndroidBuffers (BootPart, BootPartSz, VndrPart, VndrPartSz);
+        return BootFromAndroidBuffers (ImageHandle, BootPart, BootPartSz, VndrPart, VndrPartSz);
       }
       Print (L"[LinuxLoader] Partition '%s' does not contain an Android v3 ARM64 Image.\n", AltPartitions[i]);
       FreePages (BootPart, EFI_SIZE_TO_PAGES (BootPartSz));
@@ -674,7 +1008,10 @@ LinuxLoaderMain (
   IN EFI_SYSTEM_TABLE  *SystemTable
   )
 {
-  EFI_STATUS Status = RunLoader ();
+  EFI_STATUS Status;
+
+  (VOID)SystemTable;
+  Status = RunLoader (ImageHandle);
   if (EFI_ERROR (Status)) {
     Print (L"[LinuxLoader] Exiting with %r in 5 seconds...\n", Status);
     gBS->Stall (5000000);

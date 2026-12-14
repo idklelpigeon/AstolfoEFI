@@ -9,10 +9,14 @@
 [Sources]
   LinuxLoader.c
 
+[Sources.AARCH64]
+  LinuxBoot.S
+
 [Packages]
   MdePkg/MdePkg.dec
   MdeModulePkg/MdeModulePkg.dec
   EmbeddedPkg/EmbeddedPkg.dec
+  ArmPkg/ArmPkg.dec
 
 [LibraryClasses]
   UefiApplicationEntryPoint
@@ -21,6 +25,8 @@
   UefiLib
   BaseLib
   BaseMemoryLib
+  CacheMaintenanceLib
+  PcdLib
   MemoryAllocationLib
   DevicePathLib
   PrintLib
@@ -31,7 +37,6 @@
   gEfiBlockIoProtocolGuid
   gEfiPartitionInfoProtocolGuid
   gEfiSimpleFileSystemProtocolGuid
-  gEfiLoadedImageProtocolGuid
 
 [Guids]
   gFdtTableGuid
