@@ -91,11 +91,16 @@ ASM_FUNC (Arm64LinuxBoot)
   b.ne  .Lskip_framebuffer
   cbz   x11, .Lskip_framebuffer
 
-  // Thin full-width 8-row bright green bar at framebuffer row zero: 0xFF00FF00 (BGRA8888).
+  // Full-width 8-row bright green bar at y=120 (32bpp byte stride).
+  // Skip if the framebuffer cannot contain rows 120 through 127.
+  cmp   x12, #128
+  b.lo  .Lskip_framebuffer
+  mov   x14, #120
+  mul   x15, x11, x14
+  lsl   x15, x15, #2
+  add   x10, x10, x15
   mov   x14, #8
-  cmp   x12, x14
-  csel  x12, x12, x14, lo
-  cbz   x12, .Lskip_framebuffer
+  mov   x12, x14
   mul   x11, x11, x12
   movz  w14, #0xFF00
   movk  w14, #0xFF00, lsl #16

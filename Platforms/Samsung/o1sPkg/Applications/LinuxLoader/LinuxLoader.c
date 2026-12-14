@@ -476,28 +476,90 @@ FdtStringListsHaveCommonItem (
 }
 
 STATIC
+CONST CHAR8 *
+GetFdtFirstRootString (
+  IN VOID        *Fdt,
+  IN CONST CHAR8 *PropertyName
+  )
+{
+  INT32        PropertySize;
+  CONST CHAR8  *Property;
+  UINTN        Index;
+
+  if (Fdt == NULL) {
+    return NULL;
+  }
+
+  Property = FdtGetProp (Fdt, 0, PropertyName, &PropertySize);
+  if ((Property == NULL) || (PropertySize <= 1)) {
+    return NULL;
+  }
+
+  for (Index = 0; Index < (UINTN)PropertySize; Index++) {
+    if (Property[Index] == '\0') {
+      return (Index > 0) ? Property : NULL;
+    }
+  }
+
+  return NULL;
+}
+
+STATIC
+BOOLEAN
+GetFdtRootU32Variants (
+  IN  VOID        *Fdt,
+  IN  CONST CHAR8 *PropertyName,
+  OUT UINT32      *RawValue,
+  OUT UINT32      *SwappedValue
+  )
+{
+  INT32       PropertySize;
+  CONST VOID  *Property;
+
+  if ((Fdt == NULL) || (RawValue == NULL) || (SwappedValue == NULL)) {
+    return FALSE;
+  }
+
+  Property = FdtGetProp (Fdt, 0, PropertyName, &PropertySize);
+  if ((Property == NULL) || (PropertySize != sizeof (UINT32))) {
+    return FALSE;
+  }
+
+  CopyMem (RawValue, Property, sizeof (*RawValue));
+  *SwappedValue = SwapBytes32 (*RawValue);
+  return TRUE;
+}
+
+STATIC
 INT32
-ScoreMatchingRootProperty (
+ScoreMatchingRootU32Property (
   IN VOID        *CandidateFdt,
   IN VOID        *LiveFdt,
-  IN CONST CHAR8 *PropertyName,
+  IN CONST CHAR8 *CandidateProperty,
+  IN CONST CHAR8 *LiveProperty,
   IN INT32       MatchScore,
   IN INT32       MismatchPenalty
   )
 {
-  INT32 CandidateSize;
-  INT32 LiveSize;
-  CONST VOID *CandidateValue;
-  CONST VOID *LiveValue;
+  UINT32 CandidateRaw;
+  UINT32 CandidateSwapped;
+  UINT32 LiveRaw;
+  UINT32 LiveSwapped;
 
-  CandidateValue = FdtGetProp (CandidateFdt, 0, PropertyName, &CandidateSize);
-  LiveValue = FdtGetProp (LiveFdt, 0, PropertyName, &LiveSize);
-  if ((CandidateValue == NULL) || (LiveValue == NULL)) {
+  if (!GetFdtRootU32Variants (CandidateFdt, CandidateProperty,
+                              &CandidateRaw, &CandidateSwapped) ||
+      !GetFdtRootU32Variants (LiveFdt, LiveProperty, &LiveRaw, &LiveSwapped))
+  {
     return 0;
   }
 
-  if ((CandidateSize > 0) && (CandidateSize == LiveSize) &&
-      (CompareMem (CandidateValue, LiveValue, (UINTN)CandidateSize) == 0))
+  // Zero-valued board IDs/revisions are placeholders, not a mismatch signal.
+  if ((CandidateRaw == 0) || (LiveRaw == 0)) {
+    return 0;
+  }
+
+  if ((CandidateRaw == LiveRaw) || (CandidateRaw == LiveSwapped) ||
+      (CandidateSwapped == LiveRaw) || (CandidateSwapped == LiveSwapped))
   {
     return MatchScore;
   }
@@ -509,37 +571,53 @@ STATIC
 INT32
 ScoreTableIdentityAgainstLiveFdt (
   IN VOID        *LiveFdt,
-  IN UINT32      EntryValue,
+  IN UINT32      EntryValueRaw,
+  IN UINT32      EntryValueSwapped,
   IN CONST CHAR8 *FirstProperty,
   IN CONST CHAR8 *SecondProperty,
+  IN CONST CHAR8 *ThirdProperty,
   IN INT32       MatchScore,
   IN INT32       MismatchPenalty
   )
 {
-  INT32 PropertySize;
-  CONST UINT8 *Property;
-  BOOLEAN FoundProperty;
-  BOOLEAN Matched;
+  CONST CHAR8 *PropertyNames[3];
+  UINT32      PropertyRaw;
+  UINT32      PropertySwapped;
+  BOOLEAN     FoundProperty;
+  UINTN       Index;
 
-  FoundProperty = FALSE;
-  Matched = FALSE;
-  Property = FdtGetProp (LiveFdt, 0, FirstProperty, &PropertySize);
-  if ((Property != NULL) && (PropertySize == sizeof (UINT32))) {
-    FoundProperty = TRUE;
-    Matched = (ReadBigEndian32 (Property) == EntryValue);
-  }
-
-  Property = FdtGetProp (LiveFdt, 0, SecondProperty, &PropertySize);
-  if ((Property != NULL) && (PropertySize == sizeof (UINT32))) {
-    FoundProperty = TRUE;
-    Matched = Matched || (ReadBigEndian32 (Property) == EntryValue);
-  }
-
-  if (!FoundProperty) {
+  if ((EntryValueRaw == 0) && (EntryValueSwapped == 0)) {
     return 0;
   }
 
-  return Matched ? MatchScore : -MismatchPenalty;
+  PropertyNames[0] = FirstProperty;
+  PropertyNames[1] = SecondProperty;
+  PropertyNames[2] = ThirdProperty;
+  FoundProperty = FALSE;
+
+  for (Index = 0; Index < ARRAY_SIZE (PropertyNames); Index++) {
+    if ((PropertyNames[Index] == NULL) ||
+        !GetFdtRootU32Variants (LiveFdt, PropertyNames[Index],
+                                &PropertyRaw, &PropertySwapped))
+    {
+      continue;
+    }
+
+    if ((PropertyRaw == 0) || (PropertySwapped == 0)) {
+      continue;
+    }
+
+    FoundProperty = TRUE;
+    if ((EntryValueRaw == PropertyRaw) ||
+        (EntryValueRaw == PropertySwapped) ||
+        (EntryValueSwapped == PropertyRaw) ||
+        (EntryValueSwapped == PropertySwapped))
+    {
+      return MatchScore;
+    }
+  }
+
+  return FoundProperty ? -MismatchPenalty : 0;
 }
 
 STATIC
@@ -547,30 +625,55 @@ INT32
 ScoreFdtAgainstLiveSbootFdt (
   IN VOID    *CandidateFdt,
   IN VOID    *LiveFdt,
-  IN UINT32  EntryId,
-  IN UINT32  EntryRev
+  IN UINT32  EntryIdRaw,
+  IN UINT32  EntryIdSwapped,
+  IN UINT32  EntryRevRaw,
+  IN UINT32  EntryRevSwapped
   )
 {
   INT32 Score;
 
   Score = 0;
-  // compatible and model are independent positive match signals. A different
-  // model string alone must not cancel an exact compatible match; explicit
-  // board/revision property conflicts below carry the stronger penalties.
+
+  // DTBO overlays may identify the board with root model/compatible strings
+  // rather than Android DT_TABLE id/rev fields.
   if (FdtStringListsHaveCommonItem (CandidateFdt, LiveFdt, "compatible")) {
-    Score += 1000;
+    Score += 4000;
+  }
+  if (FdtStringListsHaveCommonItem (CandidateFdt, LiveFdt, "model")) {
+    Score += 2500;
   }
 
-  Score += ScoreMatchingRootProperty (CandidateFdt, LiveFdt, "model", 700, 0);
-  Score += ScoreMatchingRootProperty (CandidateFdt, LiveFdt, "samsung,board_id", 2400, 4800);
-  Score += ScoreMatchingRootProperty (CandidateFdt, LiveFdt, "samsung,rev", 3200, 6400);
-  Score += ScoreMatchingRootProperty (CandidateFdt, LiveFdt, "id", 1600, 3200);
-  Score += ScoreMatchingRootProperty (CandidateFdt, LiveFdt, "rev", 2400, 4800);
+  Score += ScoreMatchingRootU32Property (
+             CandidateFdt, LiveFdt, "samsung,board_id", "samsung,board_id", 2400, 4800);
+  Score += ScoreMatchingRootU32Property (
+             CandidateFdt, LiveFdt, "samsung,board_id", "id", 1800, 3600);
+  Score += ScoreMatchingRootU32Property (
+             CandidateFdt, LiveFdt, "id", "samsung,board_id", 1800, 3600);
+  Score += ScoreMatchingRootU32Property (
+             CandidateFdt, LiveFdt, "id", "id", 1600, 3200);
+
+  Score += ScoreMatchingRootU32Property (
+             CandidateFdt, LiveFdt, "samsung,board_rev", "samsung,board_rev", 3200, 6400);
+  Score += ScoreMatchingRootU32Property (
+             CandidateFdt, LiveFdt, "samsung,board_rev", "samsung,rev", 2800, 5600);
+  Score += ScoreMatchingRootU32Property (
+             CandidateFdt, LiveFdt, "samsung,board_rev", "rev", 2400, 4800);
+  Score += ScoreMatchingRootU32Property (
+             CandidateFdt, LiveFdt, "samsung,rev", "samsung,board_rev", 2800, 5600);
+  Score += ScoreMatchingRootU32Property (
+             CandidateFdt, LiveFdt, "samsung,rev", "samsung,rev", 2800, 5600);
+  Score += ScoreMatchingRootU32Property (
+             CandidateFdt, LiveFdt, "rev", "samsung,board_rev", 2400, 4800);
+  Score += ScoreMatchingRootU32Property (
+             CandidateFdt, LiveFdt, "rev", "rev", 2000, 4000);
 
   Score += ScoreTableIdentityAgainstLiveFdt (
-             LiveFdt, EntryId, "id", "samsung,board_id", 1800, 3600);
+             LiveFdt, EntryIdRaw, EntryIdSwapped,
+             "id", "samsung,board_id", NULL, 1800, 3600);
   Score += ScoreTableIdentityAgainstLiveFdt (
-             LiveFdt, EntryRev, "rev", "samsung,rev", 3000, 6000);
+             LiveFdt, EntryRevRaw, EntryRevSwapped,
+             "rev", "samsung,rev", "samsung,board_rev", 3000, 6000);
 
   return Score;
 }
@@ -602,10 +705,16 @@ SelectFdtFromAndroidDtTable (
   UINT32                  Index;
   UINT32                  DtSize;
   UINT32                  DtOffset;
-  UINT32                  EntryId;
-  UINT32                  EntryRev;
-  UINT32                  Custom[4];
+  UINT32                  EntryIdRaw;
+  UINT32                  EntryRevRaw;
+  UINT32                  EntryIdSwapped;
+  UINT32                  EntryRevSwapped;
+  VOID                    *CandidateBlob;
   VOID                    *CandidateFdt;
+  INT32                   FdtHeaderStatus;
+  UINTN                   CandidateTotalSize;
+  CONST CHAR8             *ModelString;
+  CONST CHAR8             *CompatibleString;
   VOID                    *BestFdt;
   UINTN                   BestFdtSize;
   UINT32                  BestIndex;
@@ -671,7 +780,7 @@ SelectFdtFromAndroidDtTable (
   BestFdt = NULL;
   BestFdtSize = 0;
   BestIndex = MAX_UINT32;
-  BestScore = 0;
+  BestScore = -MAX_INT32;
   BestTied = FALSE;
 
   for (Index = 0; Index < EntryCount; Index++) {
@@ -679,37 +788,55 @@ SelectFdtFromAndroidDtTable (
     Entry = (ANDROID_DT_TABLE_ENTRY *)EntryBytes;
     DtSize = ReadBigEndian32 (&Entry->DtSize);
     DtOffset = ReadBigEndian32 (&Entry->DtOffset);
-    EntryId = ReadBigEndian32 (&Entry->Id);
-    EntryRev = ReadBigEndian32 (&Entry->Rev);
-    for (UINTN CustomIndex = 0; CustomIndex < ARRAY_SIZE (Custom); CustomIndex++) {
-      Custom[CustomIndex] = ReadBigEndian32 (&Entry->Custom[CustomIndex]);
-    }
+    CopyMem (&EntryIdRaw, &Entry->Id, sizeof (EntryIdRaw));
+    CopyMem (&EntryRevRaw, &Entry->Rev, sizeof (EntryRevRaw));
+    EntryIdSwapped = SwapBytes32 (EntryIdRaw);
+    EntryRevSwapped = SwapBytes32 (EntryRevRaw);
 
+    CandidateBlob = NULL;
     CandidateFdt = NULL;
+    FdtHeaderStatus = -9999; // Bounds prevented a safe FdtCheckHeader call.
+    CandidateTotalSize = 0;
+    ModelString = NULL;
+    CompatibleString = NULL;
+
     if ((DtOffset >= EntriesEnd) &&
         ((UINTN)DtOffset <= (UINTN)TotalSize) &&
         ((UINTN)DtSize <= ((UINTN)TotalSize - (UINTN)DtOffset)) &&
         (DtSize >= FDT_HEADER_SIZE))
     {
-      CandidateFdt = ValidateFdtAtAddress ((UINT8 *)DtTableBlob + DtOffset, DtSize);
+      CandidateBlob = (UINT8 *)DtTableBlob + DtOffset;
+      FdtHeaderStatus = FdtCheckHeader (CandidateBlob);
+      if (FdtHeaderStatus == 0) {
+        CandidateTotalSize = FdtTotalSize (CandidateBlob);
+        if ((CandidateTotalSize >= FDT_HEADER_SIZE) &&
+            (CandidateTotalSize <= DtSize))
+        {
+          CandidateFdt = CandidateBlob;
+          ModelString = GetFdtFirstRootString (CandidateFdt, "model");
+          CompatibleString = GetFdtFirstRootString (CandidateFdt, "compatible");
+        }
+      }
     }
 
-    Print (L"[LinuxLoader] %a DT_TABLE[%u]: id=0x%08x rev=0x%08x dt_size=0x%x dt_offset=0x%x custom=[%08x,%08x,%08x,%08x] ",
-           TableName,
-           Index, EntryId, EntryRev, DtSize, DtOffset,
-           Custom[0], Custom[1], Custom[2], Custom[3]);
+    Print (L"[LinuxLoader] %a[%u] hdr=%d dt_size=0x%x dt_offset=0x%x id_raw=%08x id_swap=%08x rev_raw=%08x rev_swap=%08x model=%a compatible=%a ",
+           TableName, Index, FdtHeaderStatus, DtSize, DtOffset,
+           EntryIdRaw, EntryIdSwapped, EntryRevRaw, EntryRevSwapped,
+           (ModelString != NULL) ? ModelString : "-",
+           (CompatibleString != NULL) ? CompatibleString : "-");
 
     if (CandidateFdt == NULL) {
-      Print (L"candidate=REJECTED (slice bounds, raw FDT magic, header, or totalsize check failed)\n");
+      Print (L"candidate=REJECTED totalsize=0x%lx\n", (UINT64)CandidateTotalSize);
       continue;
     }
 
-    if (EntryCount == 1) {
-      Score = 0;
-    } else if (LiveFdt == NULL) {
+    if ((EntryCount == 1) || (LiveFdt == NULL)) {
       Score = 0;
     } else {
-      Score = ScoreFdtAgainstLiveSbootFdt (CandidateFdt, LiveFdt, EntryId, EntryRev);
+      Score = ScoreFdtAgainstLiveSbootFdt (
+                CandidateFdt, LiveFdt,
+                EntryIdRaw, EntryIdSwapped, EntryRevRaw, EntryRevSwapped
+                );
     }
 
     Print (L"candidate=VALID totalsize=0x%x match_score=%d%s\n",
@@ -718,11 +845,15 @@ SelectFdtFromAndroidDtTable (
            (EntryCount == 1) ? L" (single-entry table)" :
            ((LiveFdt == NULL) ? L" (no valid live S-Boot FDT)" : L""));
 
-    if (EntryCount == 1) {
+    // Keep the first structurally valid entry when the table has no usable
+    // board metadata. Positive model/compatible/id/revision matches replace
+    // it; explicit non-zero identity conflicts remain rejectable.
+    if (BestFdt == NULL) {
       BestFdt = CandidateFdt;
       BestFdtSize = DtSize;
       BestIndex = Index;
       BestScore = Score;
+      BestTied = FALSE;
       continue;
     }
 
@@ -737,20 +868,25 @@ SelectFdtFromAndroidDtTable (
     }
   }
 
-  if (BestFdt == NULL) {
+  if ((BestFdt == NULL) || (BestScore < 0)) {
     AsciiSPrint (Diagnostic, DiagnosticSize,
-                 "%a DT_TABLE v%u: no valid FDT entry matched (count=%u; live S-Boot FDT %a)",
+                 "%a DT_TABLE v%u: no structurally valid non-conflicting FDT entry (count=%u; live S-Boot FDT %a)",
                  TableName, TableVersion, EntryCount, (LiveFdt != NULL) ? "available" : "unavailable");
     Print (L"[LinuxLoader] %a\n", Diagnostic);
     return EFI_NOT_FOUND;
   }
 
-  if ((EntryCount > 1) && ((BestScore <= 0) || BestTied)) {
+  if ((EntryCount > 1) && (BestScore > 0) && BestTied) {
     AsciiSPrint (Diagnostic, DiagnosticSize,
-                 "%a DT_TABLE v%u: ambiguous/no board match across %u entries (best_score=%d tied=%u); refusing arbitrary revision",
+                 "%a DT_TABLE v%u: ambiguous board match across %u entries (best_score=%d tied=%u); refusing conflicting revisions",
                  TableName, TableVersion, EntryCount, BestScore, BestTied ? 1U : 0U);
     Print (L"[LinuxLoader] %a\n", Diagnostic);
     return EFI_NOT_FOUND;
+  }
+
+  if ((EntryCount > 1) && (BestScore == 0)) {
+    Print (L"[LinuxLoader] %a DT_TABLE: no non-zero board identity matched; retaining first structurally valid entry %u rather than rejecting zero id/rev metadata.\n",
+           TableName, BestIndex);
   }
 
   *SelectedFdt = BestFdt;
@@ -758,13 +894,17 @@ SelectFdtFromAndroidDtTable (
   *SelectedIndex = BestIndex;
   EntryBytes = (UINT8 *)DtTableBlob + EntriesOffset + ((UINTN)BestIndex * (UINTN)EntrySize);
   Entry = (ANDROID_DT_TABLE_ENTRY *)EntryBytes;
+  CopyMem (&EntryIdRaw, &Entry->Id, sizeof (EntryIdRaw));
+  CopyMem (&EntryRevRaw, &Entry->Rev, sizeof (EntryRevRaw));
   AsciiSPrint (
     Diagnostic,
     DiagnosticSize,
-    "%a DT_TABLE v%u selected entry %u/%u id=0x%08x rev=0x%08x dt_size=0x%x score=%d",
+    "%a DT_TABLE v%u selected entry %u/%u id=0x%08x(raw=0x%08x swap=0x%08x) rev=0x%08x(raw=0x%08x swap=0x%08x) dt_size=0x%x score=%d%a",
     TableName, TableVersion, BestIndex, EntryCount,
-    ReadBigEndian32 (&Entry->Id), ReadBigEndian32 (&Entry->Rev),
-    (UINT32)BestFdtSize, BestScore
+    ReadBigEndian32 (&Entry->Id), EntryIdRaw, SwapBytes32 (EntryIdRaw),
+    ReadBigEndian32 (&Entry->Rev), EntryRevRaw, SwapBytes32 (EntryRevRaw),
+    (UINT32)BestFdtSize, BestScore,
+    (BestScore == 0) ? " (first valid: no identity metadata)" : ""
     );
   Print (L"[LinuxLoader] %a DT_TABLE SELECTED: index=%u/%u score=%d slice_size=0x%lx FDT totalsize=0x%x\n",
          TableName, BestIndex, EntryCount, BestScore, (UINT64)BestFdtSize, (UINT32)FdtTotalSize (BestFdt));
@@ -2422,63 +2562,14 @@ BootFromAndroidBuffers (
   } else {
     RawDtbPtr = FindValidFdt ((UINT8 *)VndrPart + DtbOffset, VndrHdr->DtbSize);
     if (RawDtbPtr == NULL) {
-      AsciiSPrint (VendorDtbDiagnostic, sizeof (VendorDtbDiagnostic),
-                   "v%u DTB rejected at file+0x%lx size=0x%x load=0x%lx: %a",
-                   VndrHdr->HeaderVersion,
-                   (UINT64)DtbOffset,
-                   VndrHdr->DtbSize,
-                   VndrHdr->DtbAddr,
-                   GetFdtRejectionReason ((UINT8 *)VndrPart + DtbOffset, VndrHdr->DtbSize));
-      Print (L"[LinuxLoader] %a\n", VendorDtbDiagnostic);
-    } else {
-      RawDtbAvailableSize = VndrHdr->DtbSize -
-                            (UINTN)((UINT8 *)RawDtbPtr - ((UINT8 *)VndrPart + DtbOffset));
-      AsciiSPrint (VendorDtbDiagnostic, sizeof (VendorDtbDiagnostic),
-                   "v%u raw DTB accepted: file+0x%lx available=0x%lx load=0x%lx FDT totalsize=0x%x",
-                   VndrHdr->HeaderVersion,
-                   (UINT64)DtbOffset,
-                   (UINT64)RawDtbAvailableSize,
-                   VndrHdr->DtbAddr,
-                   (UINT32)FdtTotalSize (RawDtbPtr));
-    }
-  }
-
-  if (RawDtbPtr != NULL) {
-    if (IsAndroidDtTable ((UINT8 *)VndrPart + DtbOffset, VndrHdr->DtbSize)) {
-      DtbSource = "vendor_boot DT_TABLE";
-      Print (L"[LinuxLoader] Selected vendor_boot DTB: source=%a table_index=%u magic=0xd00dfeed totalsize=0x%x slice_size=0x%lx\n",
-             DtbSource, SelectedDtTableIndex,
-             (UINT32)FdtTotalSize (RawDtbPtr), (UINT64)RawDtbAvailableSize);
-    } else {
-      DtbSource = "vendor_boot";
-      Print (L"[LinuxLoader] Selected vendor_boot raw DTB: totalsize=0x%x slice_size=0x%lx\n",
-             (UINT32)FdtTotalSize (RawDtbPtr), (UINT64)RawDtbAvailableSize);
-    }
-  } else {
-    if (VendorDtbDiagnostic[0] == '\0') {
-      AsciiSPrint (VendorDtbDiagnostic, sizeof (VendorDtbDiagnostic),
-                   "v%u DTB unavailable at file+0x%lx size=0x%x",
-                   VndrHdr->HeaderVersion, (UINT64)DtbOffset, VndrHdr->DtbSize);
-    }
-    RawDtbPtr = FindValidFdt (LiveDtbPtr, SBOOT_LIVE_DTB_MAX);
-    if (RawDtbPtr != NULL) {
-      RawDtbAvailableSize = FdtTotalSize (RawDtbPtr);
-      ValidLiveDtbPtr = RawDtbPtr;
-      DtbSource = "S-Boot";
-      Print (L"[LinuxLoader] vendor_boot DTB rejected (%a); using S-Boot live FDT at 0x%lx totalsize=0x%x\n",
-             VendorDtbDiagnostic, SBOOT_LIVE_DTB_ADDR, (UINT32)FdtTotalSize (RawDtbPtr));
-    }
-  }
-
-  if (RawDtbPtr == NULL) {
-    Print (L"[LinuxLoader] No valid FDT in vendor_boot or S-Boot live FDT.\n");
+    Print (L"[LinuxLoader] No clean vendor_boot base FDT is available for DTBO application; refusing to substitute the already-mutated S-Boot FDT.\n");
     return EFI_NOT_FOUND;
   }
 
-  // The live S-Boot tree is already the reference result after applying the
-  // device-specific overlays. Use it to score DTBO entries and as a safe
-  // fallback if no unique matching overlay can be selected.
-  if ((DtbSource != NULL) && (AsciiStrCmp (DtbSource, "S-Boot") != 0)) {
+  // Always apply the selected dtbo overlay to the clean vendor_boot base.
+  // The live S-Boot FDT is retained only as a fallback for an actual
+  // FdtOverlayApply() failure in PrepareAndBootKernel().
+  {
     EFI_STATUS DtboStatus;
 
     if (ValidLiveDtbPtr == NULL) {
@@ -2487,7 +2578,7 @@ BootFromAndroidBuffers (
 
     if ((DtboPart == NULL) || (DtboPartSz < DT_TABLE_HEADER_MIN_SIZE)) {
       AsciiSPrint (DtboDiagnostic, sizeof (DtboDiagnostic),
-                   "dtbo partition unavailable; cannot overlay vendor_boot base DTB");
+                   "dtbo partition unavailable; clean vendor_boot base cannot be merged");
       DtboStatus = EFI_NOT_FOUND;
     } else if (!IsAndroidDtTable (DtboPart, DtboPartSz)) {
       AsciiSPrint (DtboDiagnostic, sizeof (DtboDiagnostic),
@@ -2509,26 +2600,14 @@ BootFromAndroidBuffers (
                      );
     }
 
-    if (!EFI_ERROR (DtboStatus) && (SelectedDtbo != NULL)) {
-      Print (L"[LinuxLoader] Selected o1s DTBO index=%u slice_size=0x%lx; selected id/rev are in the DT_TABLE SELECTED line above.\n",
-             SelectedDtboIndex, (UINT64)SelectedDtboSize);
-    } else {
-      Print (L"[LinuxLoader] DTBO selection unavailable (%a, %r).\n",
+    if (EFI_ERROR (DtboStatus) || (SelectedDtbo == NULL)) {
+      Print (L"[LinuxLoader] DTBO selection failed (%a, %r); refusing to boot an unmerged vendor_boot base.\n",
              DtboDiagnostic, DtboStatus);
-      if (ValidLiveDtbPtr == NULL) {
-        Print (L"[LinuxLoader] Refusing to boot the incomplete base DTB without a selected DTBO or S-Boot live FDT.\n");
-        return EFI_NOT_FOUND;
-      }
-
-      RawDtbPtr = ValidLiveDtbPtr;
-      RawDtbAvailableSize = FdtTotalSize (RawDtbPtr);
-      DtbSource = "S-Boot (DTBO selection fallback)";
-      SelectedDtbo = NULL;
-      SelectedDtboSize = 0;
+      return EFI_ERROR (DtboStatus) ? DtboStatus : EFI_NOT_FOUND;
     }
-  } else {
-    AsciiSPrint (DtboDiagnostic, sizeof (DtboDiagnostic),
-                 "already using S-Boot live FDT; its overlays are already applied");
+
+    Print (L"[LinuxLoader] Selected o1s DTBO index=%u slice_size=0x%lx; applying to clean vendor_boot base DTB.\n",
+           SelectedDtboIndex, (UINT64)SelectedDtboSize);
   }
 
   if ((UINTN)VndrHdr->VendorRamdiskSize > MAX_UINTN - (UINTN)BootHdr->RamdiskSize) {
