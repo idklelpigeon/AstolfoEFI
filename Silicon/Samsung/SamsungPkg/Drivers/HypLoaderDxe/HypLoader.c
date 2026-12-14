@@ -78,6 +78,15 @@ HypLoaderEntry (
   EFI_STATUS           Status;
   EFI_PHYSICAL_ADDRESS HypBase;
   UINTN                HypLength;
+  UINT64               CurrentEl;
+
+  __asm__ volatile ("mrs %0, CurrentEL" : "=r" (CurrentEl));
+  if (CurrentEl == 0x4) {
+    // S-Boot has already entered the EL2 hypervisor and handed UEFI EL1.
+    // Do not allocate another hypervisor image or issue SMC_VMM_CALL_MAGIC_64.
+    DEBUG ((EFI_D_WARN, "HypLoader: CurrentEL=EL1; retaining S-Boot's active hypervisor, skipping load/SMC.\n"));
+    return EFI_SUCCESS;
+  }
 
   // Load Hypervisor
   Status = LoadHyp (&HypBase, &HypLength);

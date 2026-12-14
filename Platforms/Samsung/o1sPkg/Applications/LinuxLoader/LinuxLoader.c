@@ -41,9 +41,9 @@
 // S-Boot/EL3 guard window and the complete 0x90000000-0x9fffffff
 // bootloader/UEFI window are deliberately excluded.
 //
-#define O1S_LINUX_SAFE_DRAM_BASE         0x80200000ULL
+#define O1S_LINUX_SAFE_DRAM_BASE         0x80080000ULL
 #define O1S_LINUX_SAFE_DRAM_LIMIT        0x90000000ULL
-#define O1S_LINUX_KERNEL_BASE            0x80200000ULL
+#define O1S_LINUX_KERNEL_BASE            0x80000000ULL
 #define O1S_LINUX_INITRD_BASE             0x84000000ULL
 #define O1S_LINUX_DTB_BASE                0x86000000ULL
 #define FDT_HEADER_SIZE                 40U
@@ -383,6 +383,66 @@ IsAndroidDtTable (
 }
 
 STATIC
+CONST CHAR8 *
+GetFdtRejectionReason (
+  IN VOID   *Blob,
+  IN UINTN  BlobSize
+  )
+{
+  STATIC CONST UINT8 FdtMagic[4] = { 0xD0, 0x0D, 0xFE, 0xED };
+  UINTN CandidateOffset;
+  UINTN CandidateSize;
+  VOID  *Candidate;
+  UINTN TotalSize;
+  INT32 HeaderStatus;
+
+  if (Blob == NULL) {
+    return "DTB buffer is NULL";
+  }
+  if (IsAndroidDtTable (Blob, BlobSize)) {
+    return "payload starts with Android DT_TABLE magic 0xd7b7ab1e, not a raw FDT";
+  }
+  if (BlobSize < FDT_HEADER_SIZE) {
+    return "payload is shorter than the 40-byte FDT header";
+  }
+
+  for (UINTN Attempt = 0; Attempt < 2; Attempt++) {
+    CandidateOffset = (Attempt == 0) ? 0 : SAMSUNG_DT_HEADER_SIZE;
+    if (CandidateOffset > BlobSize) {
+      continue;
+    }
+
+    CandidateSize = BlobSize - CandidateOffset;
+    if (CandidateSize < FDT_HEADER_SIZE) {
+      continue;
+    }
+
+    Candidate = (UINT8 *)Blob + CandidateOffset;
+    if (CompareMem (Candidate, FdtMagic, sizeof (FdtMagic)) != 0) {
+      continue;
+    }
+
+    HeaderStatus = FdtCheckHeader (Candidate);
+    if (HeaderStatus != 0) {
+      return (Attempt == 0) ?
+             "FDT magic found at +0x0 but FdtCheckHeader rejected it" :
+             "FDT magic found at +0x40 but FdtCheckHeader rejected it";
+    }
+
+    TotalSize = FdtTotalSize (Candidate);
+    if ((TotalSize < FDT_HEADER_SIZE) || (TotalSize > CandidateSize)) {
+      return (Attempt == 0) ?
+             "FDT at +0x0 has an invalid totalsize for dtb_size" :
+             "FDT at +0x40 has an invalid totalsize for the remaining dtb_size";
+    }
+
+    return "FDT validation succeeded";
+  }
+
+  return "FDT magic 0xd00dfeed not found at payload offsets +0x0 or +0x40";
+}
+
+STATIC
 BOOLEAN
 CmdlineContainsToken (
   IN CONST CHAR8  *Cmdline,
@@ -654,7 +714,7 @@ AllocateFixedConventionalPages (
 
   FreePool (MemoryMap);
   if (!IsConventional) {
-    Print (L"[LinuxLoader] Refusing 0x%lx-0x%lx: not wholly EfiConventionalMemory.\n",
+    Print (L"[LinuxLoader] Refusing fixed range [0x%lx,0x%lx): not wholly EfiConventionalMemory; every page of the S-Boot load slot must be free in the live UEFI map.\n",
            Base, RangeEnd);
     return EFI_ACCESS_DENIED;
   }
@@ -755,6 +815,7 @@ AllocateLinuxKernelImage (
                    ~((UINT64)EFI_PAGE_SIZE - 1);
 
   if ((O1S_LINUX_KERNEL_BASE & (ARM64_KERNEL_ALIGNMENT - 1)) != 0 ||
+      (KernelEntry < O1S_LINUX_SAFE_DRAM_BASE) ||
       (KernelEntry > MAX_UINT64 - AllocationSize) ||
       (KernelEntry + AllocationSize > O1S_LINUX_INITRD_BASE))
   {
@@ -920,17 +981,23 @@ ValidatePayloadPlacement (
     return EFI_INVALID_PARAMETER;
   }
 
-  KernelAllocationSize = TextOffset + KernelSize;
-  if (KernelAllocationSize > MAX_UINT64 - (EFI_PAGE_SIZE - 1)) {
-    return EFI_INVALID_PARAMETER;
-  }
-  KernelAllocationSize = (KernelAllocationSize + EFI_PAGE_SIZE - 1) &
-                         ~((UINT64)EFI_PAGE_SIZE - 1);
-  if (KernelBase > MAX_UINT64 - KernelAllocationSize) {
-    return EFI_INVALID_PARAMETER;
+  KernelLoadAddress = KernelBase + TextOffset;
+  if ((KernelBase != O1S_LINUX_KERNEL_BASE) ||
+      (KernelLoadAddress < O1S_LINUX_SAFE_DRAM_BASE) ||
+      (KernelLoadAddress > MAX_UINT64 - KernelSize) ||
+      (KernelSize > MAX_UINT64 - (EFI_PAGE_SIZE - 1)))
+  {
+    Print (L"[LinuxLoader] Kernel Image range violates the S-Boot low-memory layout.\n");
+    return EFI_ACCESS_DENIED;
   }
 
-  KernelLoadAddress = KernelBase + TextOffset;
+  KernelAllocationSize = (KernelSize + EFI_PAGE_SIZE - 1) &
+                         ~((UINT64)EFI_PAGE_SIZE - 1);
+  if (!IsWithinSafeLowDram (KernelLoadAddress, KernelAllocationSize)) {
+    Print (L"[LinuxLoader] Kernel Image pages are not inside safe low DRAM.\n");
+    return EFI_ACCESS_DENIED;
+  }
+
   if (KernelLoadAddress != (UINT64)(UINTN)KernelImage) {
     Print (L"[LinuxLoader] Kernel entry does not equal base + text_offset.\n");
     return EFI_INVALID_PARAMETER;
@@ -957,12 +1024,10 @@ ValidatePayloadPlacement (
     InitrdEnd = InitrdStart + InitrdSize;
   }
 
-  // All Linux payloads must remain in [0x80200000, 0x90000000).
-  // This excludes both the lower S-Boot/EL3 guard and the complete
-  // 0x90000000-0x9fffffff bootloader/UEFI/live-DTB window.
-  if ((KernelBase != O1S_LINUX_KERNEL_BASE) ||
-      !IsWithinSafeLowDram (KernelBase, KernelAllocationSize) ||
-      (FdtStart != O1S_LINUX_DTB_BASE) ||
+  // The actual Linux Image begins at KernelEntry (KernelBase + text_offset).
+  // [0x80000000, KernelEntry) is deliberately never allocated or touched.
+  // All actual payloads stay below the 0x90000000 UEFI/S-Boot window.
+  if ((FdtStart != O1S_LINUX_DTB_BASE) ||
       ((FdtStart & (ARM64_KERNEL_ALIGNMENT - 1)) != 0) ||
       !IsWithinSafeLowDram (FdtStart, DeviceTreeSize))
   {
@@ -978,17 +1043,16 @@ ValidatePayloadPlacement (
     return EFI_ACCESS_DENIED;
   }
 
-  // Check both the kernel Image and the full allocation, including text_offset.
-  if (RangesOverlap (KernelLoadAddress, KernelSize, FdtStart, DeviceTreeSize) ||
-      RangesOverlap (KernelBase, KernelAllocationSize, FdtStart, DeviceTreeSize))
+  // The kernel allocation starts at KernelEntry; the text_offset prefix
+  // is not part of the kernel's writable range.
+  if (RangesOverlap (KernelLoadAddress, KernelAllocationSize, FdtStart, DeviceTreeSize))
   {
     Print (L"[LinuxLoader] DTB overlaps the kernel Image allocation.\n");
     return EFI_ACCESS_DENIED;
   }
 
   if (InitrdBuffer != NULL) {
-    if (RangesOverlap (KernelLoadAddress, KernelSize, InitrdStart, InitrdSize) ||
-        RangesOverlap (KernelBase, KernelAllocationSize, InitrdStart, InitrdSize))
+    if (RangesOverlap (KernelLoadAddress, KernelAllocationSize, InitrdStart, InitrdSize))
     {
       Print (L"[LinuxLoader] Ramdisk overlaps the kernel Image allocation.\n");
       return EFI_ACCESS_DENIED;
@@ -1207,7 +1271,8 @@ PrepareAndBootKernel (
   IN UINTN        InitrdSize,
   IN CONST CHAR8  *ExtraCmdline,
   IN BOOLEAN      ReplaceCmdline,
-  IN CONST CHAR8  *DtbSource
+  IN CONST CHAR8  *DtbSource,
+  IN CONST CHAR8  *VendorDtbDiagnostic
   )
 {
   EFI_STATUS  Status;
@@ -1468,6 +1533,8 @@ PrepareAndBootKernel (
   __asm__ volatile ("mrs %0, CurrentEL" : "=r" (CurrentEl));
   Print (L"\n[LinuxLoader] PRE-JUMP HANDOFF SUMMARY\n");
   Print (L"  DTB source : %a\n", (DtbSource != NULL) ? DtbSource : "unknown");
+  Print (L"  vendor_boot: %a\n",
+         (VendorDtbDiagnostic != NULL) ? VendorDtbDiagnostic : "not applicable");
   Print (L"  Exception  : %a (CurrentEL=0x%lx)\n",
          (CurrentEl == 0x8) ? "EL2" : ((CurrentEl == 0x4) ? "EL1" : "unknown"),
          CurrentEl);
@@ -1581,6 +1648,9 @@ BootFromAndroidBuffers (
   UINTN RamdiskPayloadSize;
   UINTN BootconfigPaddedSize = 0;
   UINTN TotalRdSize;
+  CHAR8 VendorDtbDiagnostic[320];
+
+  ZeroMem (VendorDtbDiagnostic, sizeof (VendorDtbDiagnostic));
 
   if ((VndrHdr->PageSize == 0) ||
       ((VndrHdr->PageSize & (VndrHdr->PageSize - 1)) != 0) ||
@@ -1593,6 +1663,14 @@ BootFromAndroidBuffers (
 
   PageSize = 4096;
   VndrPageSize = VndrHdr->PageSize;
+  Print (L"[LinuxLoader] vendor_boot header: version=%u page_size=0x%x header_size=0x%x vendor_ramdisk_size=0x%x dtb_size=0x%x dtb_addr=0x%lx partition_bytes=0x%lx\n",
+         VndrHdr->HeaderVersion,
+         VndrHdr->PageSize,
+         VndrHdr->HeaderSize,
+         VndrHdr->VendorRamdiskSize,
+         VndrHdr->DtbSize,
+         VndrHdr->DtbAddr,
+         (UINT64)VndrPartSz);
   KernelOffset = PageSize;
   BootRdOffset = KernelOffset + ALIGN_VALUE (BootHdr->KernelSize, PageSize);
   VndrRdOffset = ALIGN_VALUE (VndrHdr->HeaderSize, VndrPageSize);
@@ -1645,14 +1723,40 @@ BootFromAndroidBuffers (
   VOID        *LiveDtbPtr = (VOID *)(UINTN)SBOOT_LIVE_DTB_ADDR;
   CONST CHAR8 *DtbSource = NULL;
 
-  // vendor_boot v3/v4 specifies one DTB image. The v4 table is a vendor
-  // ramdisk-fragment table, not a multi-DTB table. A DT_TABLE container is
-  // rejected here because this section is expected to contain one FDT.
-  if (VndrHdr->DtbSize > 0) {
-    if (IsAndroidDtTable ((UINT8 *)VndrPart + DtbOffset, VndrHdr->DtbSize)) {
-      Print (L"[LinuxLoader] vendor_boot DTB payload has DT_TABLE magic; expected one FDT.\n");
+  // Android vendor_boot v3/v4 places the DTB after the page-rounded header
+  // and page-rounded vendor-ramdisk section. dtb_addr is a physical load
+  // address from the header; it is not a byte offset within this partition.
+  Print (L"[LinuxLoader] vendor_boot DTB file offset=0x%lx (ALIGN(header_size,page_size) + ALIGN(vendor_ramdisk_size,page_size)); dtb_addr=0x%lx is load-address metadata.\n",
+         (UINT64)DtbOffset, VndrHdr->DtbAddr);
+
+  if (VndrHdr->DtbSize == 0) {
+    AsciiSPrint (VendorDtbDiagnostic, sizeof (VendorDtbDiagnostic),
+                 "v%u DTB rejected: dtb_size=0 (dtb_addr=0x%lx)",
+                 VndrHdr->HeaderVersion, VndrHdr->DtbAddr);
+  } else if (IsAndroidDtTable ((UINT8 *)VndrPart + DtbOffset, VndrHdr->DtbSize)) {
+    AsciiSPrint (VendorDtbDiagnostic, sizeof (VendorDtbDiagnostic),
+                 "v%u DTB rejected at file+0x%lx: DT_TABLE container, dtb_size=0x%x (not a raw FDT)",
+                 VndrHdr->HeaderVersion, (UINT64)DtbOffset, VndrHdr->DtbSize);
+    Print (L"[LinuxLoader] %a\n", VendorDtbDiagnostic);
+  } else {
+    RawDtbPtr = FindValidFdt ((UINT8 *)VndrPart + DtbOffset, VndrHdr->DtbSize);
+    if (RawDtbPtr == NULL) {
+      AsciiSPrint (VendorDtbDiagnostic, sizeof (VendorDtbDiagnostic),
+                   "v%u DTB rejected at file+0x%lx size=0x%x load=0x%lx: %a",
+                   VndrHdr->HeaderVersion,
+                   (UINT64)DtbOffset,
+                   VndrHdr->DtbSize,
+                   VndrHdr->DtbAddr,
+                   GetFdtRejectionReason ((UINT8 *)VndrPart + DtbOffset, VndrHdr->DtbSize));
+      Print (L"[LinuxLoader] %a\n", VendorDtbDiagnostic);
     } else {
-      RawDtbPtr = FindValidFdt ((UINT8 *)VndrPart + DtbOffset, VndrHdr->DtbSize);
+      AsciiSPrint (VendorDtbDiagnostic, sizeof (VendorDtbDiagnostic),
+                   "v%u DTB accepted: file+0x%lx size=0x%x load=0x%lx FDT totalsize=0x%x",
+                   VndrHdr->HeaderVersion,
+                   (UINT64)DtbOffset,
+                   VndrHdr->DtbSize,
+                   VndrHdr->DtbAddr,
+                   (UINT32)FdtTotalSize (RawDtbPtr));
     }
   }
 
@@ -1661,11 +1765,16 @@ BootFromAndroidBuffers (
     Print (L"[LinuxLoader] Selected vendor_boot DTB: magic=0xd00dfeed totalsize=0x%x available=0x%x\n",
            (UINT32)FdtTotalSize (RawDtbPtr), VndrHdr->DtbSize);
   } else {
+    if (VendorDtbDiagnostic[0] == '\0') {
+      AsciiSPrint (VendorDtbDiagnostic, sizeof (VendorDtbDiagnostic),
+                   "v%u DTB unavailable at file+0x%lx size=0x%x",
+                   VndrHdr->HeaderVersion, (UINT64)DtbOffset, VndrHdr->DtbSize);
+    }
     RawDtbPtr = FindValidFdt (LiveDtbPtr, SBOOT_LIVE_DTB_MAX);
     if (RawDtbPtr != NULL) {
       DtbSource = "S-Boot";
-      Print (L"[LinuxLoader] vendor_boot DTB absent/invalid; using S-Boot live FDT at 0x%lx totalsize=0x%x\n",
-             SBOOT_LIVE_DTB_ADDR, (UINT32)FdtTotalSize (RawDtbPtr));
+      Print (L"[LinuxLoader] vendor_boot DTB rejected (%a); using S-Boot live FDT at 0x%lx totalsize=0x%x\n",
+             VendorDtbDiagnostic, SBOOT_LIVE_DTB_ADDR, (UINT32)FdtTotalSize (RawDtbPtr));
     }
   }
 
@@ -1773,7 +1882,8 @@ BootFromAndroidBuffers (
            TotalRdSize,
            ExtraCmdline,
            FALSE,
-           DtbSource
+           DtbSource,
+           VendorDtbDiagnostic
            );
 }
 
@@ -1818,7 +1928,8 @@ RunLoader (
                InitrdSize,
                (CONST CHAR8 *)CmdBuf,
                TRUE,
-               "FAT32 o1s.dtb"
+               "FAT32 o1s.dtb",
+               "vendor_boot not used for unpacked FAT32 boot"
                );
     }
   }
