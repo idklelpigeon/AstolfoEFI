@@ -1654,7 +1654,9 @@ ValidatePayloadPlacement (
   }
   KernelAlignedRangeSize = TextOffset + KernelAllocationSize;
   if (!IsWithinSafeLowDram (KernelLoadAddress, KernelAllocationSize) ||
-      !IsWithinSafeLowDram (KernelBase, KernelAlignedRangeSize))
+      (KernelBase < O1S_LINUX_KERNEL_BASE) ||
+      (KernelBase > MAX_UINT64 - KernelAlignedRangeSize) ||
+      (KernelBase + KernelAlignedRangeSize > O1S_LINUX_SAFE_DRAM_LIMIT))
   {
     Print (L"[LinuxLoader] Kernel Image pages are not inside safe low DRAM.\n");
     return EFI_ACCESS_DENIED;
