@@ -19,8 +19,10 @@
 #include <Protocol/SimpleFileSystem.h>
 #include <Protocol/AbsolutePointer.h>
 
-#define SCREEN_W  1080
-#define SCREEN_H  2400
+#define SCREEN_W          1080
+#define SCREEN_H          2400
+#define AUTOBOOT_DELAY_MS 3000U
+#define LOOP_INTERVAL_MS  20U
 
 typedef enum {
   ITEM_WINDOWS = 0,
@@ -640,6 +642,8 @@ AstolfoBootMgrMain (
   EFI_ABSOLUTE_POINTER_PROTOCOL  *Touch       = NULL;
   EFI_GRAPHICS_OUTPUT_BLT_PIXEL  *Canvas      = NULL;
   UINTN                          SelectedIdx  = ITEM_ANDROID;
+  UINTN                          AutoBootElapsedMs = 0;
+  BOOLEAN                        AutoBootEnabled = TRUE;
 
   Status = gBS->LocateProtocol (&gEfiGraphicsOutputProtocolGuid, NULL, (VOID **)&Gop);
   if (EFI_ERROR (Status) || Gop == NULL) {
@@ -663,10 +667,13 @@ AstolfoBootMgrMain (
   }
 
   RenderScreen (Gop, Canvas, Width, Height, SelectedIdx);
+  Print (L"[AstolfoBootMgr] Auto-booting Android/Linux in %u seconds; input opens the menu.\n",
+         AUTOBOOT_DELAY_MS / 1000U);
 
   while (TRUE) {
     EFI_INPUT_KEY Key;
     if (gST->ConIn != NULL && !EFI_ERROR (gST->ConIn->ReadKeyStroke (gST->ConIn, &Key))) {
+      AutoBootEnabled = FALSE;
       if (Key.ScanCode == SCAN_UP || Key.ScanCode == SCAN_LEFT) {
         SelectedIdx = (SelectedIdx == 0) ? (ITEM_COUNT - 1) : (SelectedIdx - 1);
         RenderScreen (Gop, Canvas, Width, Height, SelectedIdx);
@@ -684,6 +691,7 @@ AstolfoBootMgrMain (
       if (!EFI_ERROR (Touch->GetState (Touch, &TouchState)) &&
           (TouchState.ActiveButtons & EFI_ABSP_TouchActive) != 0)
       {
+        AutoBootEnabled = FALSE;
         INTN Tx = (INTN)((TouchState.CurrentX * (UINT64)Width) / Touch->Mode->AbsoluteMaxX);
         INTN Ty = (INTN)((TouchState.CurrentY * (UINT64)Height) / Touch->Mode->AbsoluteMaxY);
         for (UINTN i = 0; i < ITEM_COUNT; i++) {
@@ -703,6 +711,17 @@ AstolfoBootMgrMain (
       }
     }
 
-    gBS->Stall (20000);
+    if (AutoBootEnabled) {
+      if (AutoBootElapsedMs >= AUTOBOOT_DELAY_MS) {
+        AutoBootEnabled = FALSE;
+        Print (L"[AstolfoBootMgr] No input received; launching the default Android/Linux entry.\n");
+        ExecuteMenuAction (ITEM_ANDROID);
+        RenderScreen (Gop, Canvas, Width, Height, SelectedIdx);
+      } else {
+        AutoBootElapsedMs += LOOP_INTERVAL_MS;
+      }
+    }
+
+    gBS->Stall (LOOP_INTERVAL_MS * 1000U);
   }
 }
