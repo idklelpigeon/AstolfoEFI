@@ -2718,6 +2718,7 @@ BootFromAndroidBuffers (
            DtboDiagnostic
            );
 }
+}
 
 STATIC
 EFI_STATUS
