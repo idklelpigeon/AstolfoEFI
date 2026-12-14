@@ -1,5 +1,6 @@
 #include <Uefi.h>
 #include <Library/BaseLib.h>
+#include <Library/ArmLib.h>
 #include <Library/BaseMemoryLib.h>
 #include <Library/CacheMaintenanceLib.h>
 #include <Library/MemoryAllocationLib.h>
@@ -34,6 +35,7 @@ GetFdtRejectionReason (
 #define SAMSUNG_DT_HEADER_SIZE   64
 #define FDT_EXTRA_SPACE                 0x3000U
 #define FDT_OVERLAY_EXTRA_SPACE          0x20000U
+#define SKIP_DTBO_APPLY                 0
 #define SBOOT_LIVE_DTB_ADDR             0x9DE40000ULL
 #define SBOOT_LIVE_DTB_MAX              0x00100000U
 #define ARM64_IMAGE_HEADER_SIZE         64U
@@ -2139,49 +2141,57 @@ PrepareAndBootKernel (
   }
 
   if (DtbOverlay != NULL) {
-    INT32 OverlayStatus;
+    if (SKIP_DTBO_APPLY) {
+      Print (L"[linuxloader] skipping dtbo apply (test mode)\n");
+      AsciiSPrint (EffectiveDtboDiagnostic, sizeof (EffectiveDtboDiagnostic),
+                   "%a; DTBO apply skipped by SKIP_DTBO_APPLY test mode",
+                   (DtboDiagnostic != NULL) ? DtboDiagnostic : "DTBO selected");
+    } else {
+      INT32 OverlayStatus;
 
-    Print (L"[LinuxLoader] Applying selected DTBO: slice=0x%lx overlay_totalsize=0x%x working_capacity=0x%lx.\n",
-           (UINT64)DtbOverlayAvailableSize, (UINT32)OverlayFdtSize, (UINT64)NewFdtSize);
-    OverlaySliceSize = DtbOverlayAvailableSize;
-    Status = gBS->AllocatePool (EfiBootServicesData, OverlaySliceSize, &OverlayScratch);
-    if (EFI_ERROR (Status) || (OverlayScratch == NULL)) {
-      Print (L"[LinuxLoader] Could not allocate 0x%lx-byte DTBO scratch buffer: %r.\n",
-             (UINT64)OverlaySliceSize, Status);
-      return EFI_OUT_OF_RESOURCES;
-    }
-    if (((UINTN)OverlayScratch & 7U) != 0) {
-      Print (L"[LinuxLoader] DTBO scratch buffer is not 8-byte aligned: 0x%lx.\n",
-             (UINT64)(UINTN)OverlayScratch);
+      Print (L"[LinuxLoader] Applying selected DTBO: slice=0x%lx overlay_totalsize=0x%x working_capacity=0x%lx.\n",
+             (UINT64)DtbOverlayAvailableSize, (UINT32)OverlayFdtSize, (UINT64)NewFdtSize);
+      OverlaySliceSize = DtbOverlayAvailableSize;
+      Status = gBS->AllocatePool (EfiBootServicesData, OverlaySliceSize, &OverlayScratch);
+      if (EFI_ERROR (Status) || (OverlayScratch == NULL)) {
+        Print (L"[LinuxLoader] Could not allocate 0x%lx-byte DTBO scratch buffer: %r.\n",
+               (UINT64)OverlaySliceSize, Status);
+        return EFI_OUT_OF_RESOURCES;
+      }
+      if (((UINTN)OverlayScratch & 7U) != 0) {
+        Print (L"[LinuxLoader] DTBO scratch buffer is not 8-byte aligned: 0x%lx.\n",
+               (UINT64)(UINTN)OverlayScratch);
+        FreePool (OverlayScratch);
+        OverlayScratch = NULL;
+        return EFI_INVALID_PARAMETER;
+      }
+      CopyMem (OverlayScratch, DtbOverlay, OverlaySliceSize);
+      ArmDisableAlignmentCheck ();
+      OverlayStatus = FdtOverlayApply (Fdt, OverlayScratch);
+      Print (L"[linuxloader] fdt_overlay_apply ret=%d\n", OverlayStatus);
       FreePool (OverlayScratch);
       OverlayScratch = NULL;
-      return EFI_INVALID_PARAMETER;
-    }
-    CopyMem (OverlayScratch, DtbOverlay, OverlaySliceSize);
-    OverlayStatus = FdtOverlayApply (Fdt, OverlayScratch);
-    Print (L"[linuxloader] fdt_overlay_apply ret=%d\n", OverlayStatus);
-    FreePool (OverlayScratch);
-    OverlayScratch = NULL;
-    if (OverlayStatus == 0) {
-      OverlayApplied = TRUE;
-      AsciiSPrint (EffectiveDtboDiagnostic, sizeof (EffectiveDtboDiagnostic),
-                   "%a; FdtOverlayApply=0", (DtboDiagnostic != NULL) ? DtboDiagnostic : "DTBO selected");
-      Print (L"[LinuxLoader] FdtOverlayApply succeeded; current DTB header totalsize=0x%x.\n",
-             (UINT32)FdtTotalSize (Fdt));
-    } else {
-      Print (L"[LinuxLoader] FdtOverlayApply failed: %d (%a); restoring S-Boot's live merged FDT.\n",
-             OverlayStatus, FdtStrerror (OverlayStatus));
-      if ((LiveFdt == NULL) || (FdtCheckHeader (LiveFdt) != 0) ||
-          (FdtOpenInto (LiveFdt, Fdt, (INT32)NewFdtSize) != 0))
-      {
-        Print (L"[LinuxLoader] No valid S-Boot live FDT fallback is available after DTBO failure.\n");
-        return EFI_DEVICE_ERROR;
-      }
+      if (OverlayStatus == 0) {
+        OverlayApplied = TRUE;
+        AsciiSPrint (EffectiveDtboDiagnostic, sizeof (EffectiveDtboDiagnostic),
+                     "%a; FdtOverlayApply=0", (DtboDiagnostic != NULL) ? DtboDiagnostic : "DTBO selected");
+        Print (L"[LinuxLoader] FdtOverlayApply succeeded; current DTB header totalsize=0x%x.\n",
+               (UINT32)FdtTotalSize (Fdt));
+      } else {
+        Print (L"[LinuxLoader] FdtOverlayApply failed: %d (%a); restoring S-Boot's live merged FDT.\n",
+               OverlayStatus, FdtStrerror (OverlayStatus));
+        if ((LiveFdt == NULL) || (FdtCheckHeader (LiveFdt) != 0) ||
+            (FdtOpenInto (LiveFdt, Fdt, (INT32)NewFdtSize) != 0))
+        {
+          Print (L"[LinuxLoader] No valid S-Boot live FDT fallback is available after DTBO failure.\n");
+          return EFI_DEVICE_ERROR;
+        }
 
-      EffectiveDtbSource = "S-Boot (DTBO apply fallback)";
-      AsciiSPrint (EffectiveDtboDiagnostic, sizeof (EffectiveDtboDiagnostic),
-                   "FdtOverlayApply failed: %d (%a); using live S-Boot FDT with overlays",
-                   OverlayStatus, FdtStrerror (OverlayStatus));
+        EffectiveDtbSource = "S-Boot (DTBO apply fallback)";
+        AsciiSPrint (EffectiveDtboDiagnostic, sizeof (EffectiveDtboDiagnostic),
+                     "FdtOverlayApply failed: %d (%a); using live S-Boot FDT with overlays",
+                     OverlayStatus, FdtStrerror (OverlayStatus));
+      }
     }
   }
 
