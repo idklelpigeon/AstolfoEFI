@@ -36,6 +36,16 @@
 #define BOOTCONFIG_MAGIC_SIZE          12U
 #define BOOTCONFIG_TRAILER_SIZE        20U
 #define ARM64_PHYSICAL_ADDRESS_LIMIT   0x0001000000000000ULL
+//
+// o1s low-DRAM Linux payload slots. The 0x80000000-0x801fffff
+// S-Boot/EL3 guard window and the complete 0x90000000-0x9fffffff
+// bootloader/UEFI window are deliberately excluded.
+//
+#define O1S_LINUX_SAFE_DRAM_BASE         0x80200000ULL
+#define O1S_LINUX_SAFE_DRAM_LIMIT        0x90000000ULL
+#define O1S_LINUX_KERNEL_BASE            0x80200000ULL
+#define O1S_LINUX_INITRD_BASE             0x84000000ULL
+#define O1S_LINUX_DTB_BASE                0x86000000ULL
 #define FDT_HEADER_SIZE                 40U
 #define DT_TABLE_MAGIC_BYTES            { 0xD7, 0xB7, 0xAB, 0x1E }
 
@@ -548,10 +558,130 @@ PatchMemoryNodeFromUefiMap (
 
 STATIC
 EFI_STATUS
+AllocateFixedConventionalPages (
+  IN  UINT64  Base,
+  IN  UINTN   BufferSize,
+  OUT VOID    **Buffer,
+  OUT UINTN   *AllocatedSize
+  )
+{
+  EFI_STATUS             Status;
+  EFI_PHYSICAL_ADDRESS   AllocationBase;
+  EFI_MEMORY_DESCRIPTOR  *MemoryMap;
+  UINTN                  MapSize;
+  UINTN                  MapKey;
+  UINTN                  DescriptorSize;
+  UINTN                  EntryCount;
+  UINTN                  Pages;
+  UINTN                  Index;
+  UINT64                 AllocationBytes;
+  UINT64                 RangeEnd;
+  UINT64                 DescriptorEnd;
+  UINT32                 DescriptorVersion;
+  BOOLEAN                IsConventional;
+
+  if ((Buffer == NULL) || (AllocatedSize == NULL) || (BufferSize == 0) ||
+      (Base < O1S_LINUX_SAFE_DRAM_BASE) ||
+      ((Base & (EFI_PAGE_SIZE - 1)) != 0) ||
+      (Base > MAX_UINTN) ||
+      (BufferSize > MAX_UINTN - (EFI_PAGE_SIZE - 1)))
+  {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  Pages = EFI_SIZE_TO_PAGES (BufferSize);
+  if ((Pages == 0) || ((UINT64)Pages > (MAX_UINT64 / EFI_PAGE_SIZE))) {
+    return EFI_BAD_BUFFER_SIZE;
+  }
+
+  AllocationBytes = (UINT64)Pages * EFI_PAGE_SIZE;
+  if ((Base > MAX_UINT64 - AllocationBytes) ||
+      (Base + AllocationBytes > O1S_LINUX_SAFE_DRAM_LIMIT))
+  {
+    Print (L"[LinuxLoader] Fixed payload [0x%lx,+0x%lx) leaves safe low DRAM [0x%lx,0x%lx).\n",
+           Base, AllocationBytes, O1S_LINUX_SAFE_DRAM_BASE, O1S_LINUX_SAFE_DRAM_LIMIT);
+    return EFI_ACCESS_DENIED;
+  }
+  RangeEnd = Base + AllocationBytes;
+
+  // Refuse fixed placement unless the complete page-rounded range is still
+  // conventional DRAM in the live UEFI map. HypLoaderDxe's EfiReservedMemory
+  // allocation and any PEI/firmware carveout therefore cannot be overwritten.
+  MapSize = 0;
+  Status = gBS->GetMemoryMap (&MapSize, NULL, &MapKey, &DescriptorSize, &DescriptorVersion);
+  if ((Status != EFI_BUFFER_TOO_SMALL) || (DescriptorSize < sizeof (EFI_MEMORY_DESCRIPTOR)) ||
+      (DescriptorSize > MAX_UINTN / 2))
+  {
+    return EFI_ERROR (Status) ? Status : EFI_DEVICE_ERROR;
+  }
+
+  if (MapSize > MAX_UINTN - (2 * DescriptorSize)) {
+    return EFI_OUT_OF_RESOURCES;
+  }
+  MapSize += 2 * DescriptorSize;
+  MemoryMap = AllocatePool (MapSize);
+  if (MemoryMap == NULL) {
+    return EFI_OUT_OF_RESOURCES;
+  }
+
+  Status = gBS->GetMemoryMap (&MapSize, MemoryMap, &MapKey, &DescriptorSize, &DescriptorVersion);
+  if (EFI_ERROR (Status) || (DescriptorSize < sizeof (EFI_MEMORY_DESCRIPTOR))) {
+    FreePool (MemoryMap);
+    return EFI_ERROR (Status) ? Status : EFI_DEVICE_ERROR;
+  }
+
+  IsConventional = FALSE;
+  EntryCount = MapSize / DescriptorSize;
+  for (Index = 0; Index < EntryCount; Index++) {
+    EFI_MEMORY_DESCRIPTOR *Descriptor;
+
+    Descriptor = (EFI_MEMORY_DESCRIPTOR *)((UINT8 *)MemoryMap + Index * DescriptorSize);
+    if ((Descriptor->Type != EfiConventionalMemory) || (Descriptor->NumberOfPages == 0) ||
+        (Descriptor->NumberOfPages > (MAX_UINT64 / EFI_PAGE_SIZE)))
+    {
+      continue;
+    }
+
+    if (Descriptor->PhysicalStart > MAX_UINT64 - Descriptor->NumberOfPages * EFI_PAGE_SIZE) {
+      continue;
+    }
+    DescriptorEnd = Descriptor->PhysicalStart + Descriptor->NumberOfPages * EFI_PAGE_SIZE;
+    if ((Base >= Descriptor->PhysicalStart) && (RangeEnd <= DescriptorEnd)) {
+      IsConventional = TRUE;
+      break;
+    }
+  }
+
+  FreePool (MemoryMap);
+  if (!IsConventional) {
+    Print (L"[LinuxLoader] Refusing 0x%lx-0x%lx: not wholly EfiConventionalMemory.\n",
+           Base, RangeEnd);
+    return EFI_ACCESS_DENIED;
+  }
+
+  AllocationBase = Base;
+  Status = gBS->AllocatePages (AllocateAddress, EfiLoaderData, Pages, &AllocationBase);
+  if (EFI_ERROR (Status)) {
+    Print (L"[LinuxLoader] AllocateAddress(0x%lx, %u pages) failed: %r\n",
+           Base, (UINT32)Pages, Status);
+    return Status;
+  }
+
+  if (AllocationBase != Base) {
+    gBS->FreePages (AllocationBase, Pages);
+    return EFI_DEVICE_ERROR;
+  }
+
+  *Buffer = (VOID *)(UINTN)Base;
+  *AllocatedSize = (UINTN)AllocationBytes;
+  return EFI_SUCCESS;
+}
+
+STATIC
+EFI_STATUS
 AllocateLinuxKernelImage (
   IN CONST VOID *SourceImage,
   IN UINTN SourceSize,
-  IN UINTN TailAllocationSize,
   OUT VOID **KernelImage,
   OUT UINTN *KernelMemorySize,
   OUT UINT64 *TextOffset,
@@ -561,17 +691,18 @@ AllocateLinuxKernelImage (
 {
   EFI_STATUS Status;
   ARM64_IMAGE_HEADER *Header;
-  UINT64 RequiredImageSize, AllocationSize, AllocationBytes, ImageCopySize;
-  UINT64 DramBase, BestBase, RegionStart, RegionEnd, CandidateBase;
-  EFI_PHYSICAL_ADDRESS AllocationBase;
-  EFI_MEMORY_DESCRIPTOR *MemoryMap;
-  UINTN MapSize, MapKey, DescriptorSize, EntryCount, Pages, KernelPages, TailPages, Index;
-  UINT32 DescriptorVersion;
+  UINT64 RequiredImageSize;
+  UINT64 AllocationSize;
+  UINT64 KernelEntry;
+  UINTN AllocatedBytes;
+  VOID *AllocationBuffer;
+  UINT64 ImageCopySize;
 
   if ((SourceImage == NULL) || (KernelImage == NULL) ||
       (KernelMemorySize == NULL) || (TextOffset == NULL) ||
       (ImageSize == NULL) || (KernelBase == NULL) ||
-      (SourceSize < ARM64_IMAGE_HEADER_SIZE)) {
+      (SourceSize < ARM64_IMAGE_HEADER_SIZE))
+  {
     return EFI_INVALID_PARAMETER;
   }
 
@@ -591,8 +722,8 @@ AllocateLinuxKernelImage (
     Print (L"[LinuxLoader] image_size is smaller than the ARM64 Image header: 0x%lx\n", *ImageSize);
     return EFI_UNSUPPORTED;
   }
-  if (*ImageSize > MAX_UINTN) {
-    Print (L"[LinuxLoader] image_size exceeds the addressable size_t range.\n");
+  if ((*ImageSize > MAX_UINTN) || (*TextOffset > MAX_UINTN)) {
+    Print (L"[LinuxLoader] ARM64 Image exceeds the addressable size_t range.\n");
     return EFI_BAD_BUFFER_SIZE;
   }
 
@@ -604,113 +735,52 @@ AllocateLinuxKernelImage (
     Print (L"[LinuxLoader] Invalid text_offset alignment: 0x%lx\n", *TextOffset);
     return EFI_UNSUPPORTED;
   }
+  if (*TextOffset > MAX_UINT64 - *ImageSize) {
+    return EFI_BAD_BUFFER_SIZE;
+  }
 
   RequiredImageSize = *ImageSize;
-  if ((*TextOffset > MAX_UINT64 - RequiredImageSize) ||
-      (TailAllocationSize == 0))
-  {
-    return EFI_BAD_BUFFER_SIZE;
-  }
-
   AllocationSize = *TextOffset + RequiredImageSize;
-  if ((AllocationSize > MAX_UINTN - (EFI_PAGE_SIZE - 1)) ||
-      (TailAllocationSize > MAX_UINTN - (EFI_PAGE_SIZE - 1)))
+  if (AllocationSize > MAX_UINT64 - (EFI_PAGE_SIZE - 1)) {
+    return EFI_BAD_BUFFER_SIZE;
+  }
+  AllocationSize = (AllocationSize + EFI_PAGE_SIZE - 1) &
+                   ~((UINT64)EFI_PAGE_SIZE - 1);
+
+  if ((O1S_LINUX_KERNEL_BASE & (ARM64_KERNEL_ALIGNMENT - 1)) != 0 ||
+      (AllocationSize > (O1S_LINUX_INITRD_BASE - O1S_LINUX_KERNEL_BASE)) ||
+      (O1S_LINUX_KERNEL_BASE > MAX_UINT64 - AllocationSize))
   {
-    return EFI_BAD_BUFFER_SIZE;
+    Print (L"[LinuxLoader] Kernel Image does not fit before the fixed initrd slot.\n");
+    return EFI_OUT_OF_RESOURCES;
   }
 
-  // Reserve the page-rounded kernel span and the DTB tail as one contiguous
-  // low-DRAM allocation. The DTB starts on the first page after the kernel.
-  KernelPages = (UINTN)((AllocationSize + EFI_PAGE_SIZE - 1) / EFI_PAGE_SIZE);
-  TailPages = (UINTN)((TailAllocationSize + EFI_PAGE_SIZE - 1) / EFI_PAGE_SIZE);
-  if ((KernelPages == 0) || (TailPages == 0) ||
-      (KernelPages > MAX_UINTN - TailPages))
+  KernelEntry = O1S_LINUX_KERNEL_BASE + *TextOffset;
+  if ((Header->Flags & BIT3) != 0 &&
+      ((KernelEntry >= ARM64_PHYSICAL_ADDRESS_LIMIT) ||
+       (RequiredImageSize > ARM64_PHYSICAL_ADDRESS_LIMIT - KernelEntry)))
   {
-    return EFI_BAD_BUFFER_SIZE;
+    Print (L"[LinuxLoader] Kernel Image exceeds the ARM64 physical address limit.\n");
+    return EFI_UNSUPPORTED;
   }
 
-  Pages = KernelPages + TailPages;
-  if ((UINT64)Pages > (MAX_UINT64 / EFI_PAGE_SIZE)) {
-    return EFI_BAD_BUFFER_SIZE;
-  }
-  AllocationBytes = (UINT64)Pages * EFI_PAGE_SIZE;
-  DramBase = FixedPcdGet64 (PcdSystemMemoryBase);
-  BestBase = MAX_UINT64;
-
-  MapSize = 0;
-  Status = gBS->GetMemoryMap (&MapSize, NULL, &MapKey, &DescriptorSize, &DescriptorVersion);
-  if ((Status != EFI_BUFFER_TOO_SMALL) || (DescriptorSize == 0)) {
-    return EFI_ERROR (Status) ? Status : EFI_DEVICE_ERROR;
-  }
-  if (MapSize > MAX_UINTN - 0x2000) {
-    return EFI_OUT_OF_RESOURCES;
-  }
-
-  MapSize += 0x2000;
-  MemoryMap = AllocatePool (MapSize);
-  if (MemoryMap == NULL) {
-    return EFI_OUT_OF_RESOURCES;
-  }
-  Status = gBS->GetMemoryMap (&MapSize, MemoryMap, &MapKey, &DescriptorSize, &DescriptorVersion);
-  if (EFI_ERROR (Status) || (DescriptorSize < sizeof (EFI_MEMORY_DESCRIPTOR))) {
-    FreePool (MemoryMap);
-    return EFI_ERROR (Status) ? Status : EFI_DEVICE_ERROR;
-  }
-
-  EntryCount = MapSize / DescriptorSize;
-  for (Index = 0; Index < EntryCount; Index++) {
-    EFI_MEMORY_DESCRIPTOR *Descriptor = (EFI_MEMORY_DESCRIPTOR *)((UINT8 *)MemoryMap + Index * DescriptorSize);
-    if ((Descriptor->Type != EfiConventionalMemory) || (Descriptor->NumberOfPages == 0) ||
-        (Descriptor->NumberOfPages > (MAX_UINT64 / EFI_PAGE_SIZE))) {
-      continue;
-    }
-
-    RegionStart = (Descriptor->PhysicalStart > DramBase) ? Descriptor->PhysicalStart : DramBase;
-    RegionEnd = Descriptor->PhysicalStart + Descriptor->NumberOfPages * EFI_PAGE_SIZE;
-    if ((RegionEnd < Descriptor->PhysicalStart) ||
-        (RegionStart > MAX_UINT64 - (ARM64_KERNEL_ALIGNMENT - 1))) {
-      continue;
-    }
-
-    CandidateBase = (RegionStart + ARM64_KERNEL_ALIGNMENT - 1) & ~(ARM64_KERNEL_ALIGNMENT - 1);
-    if ((CandidateBase < RegionStart) || (CandidateBase > RegionEnd) ||
-        (AllocationBytes > RegionEnd - CandidateBase)) {
-      continue;
-    }
-    if ((Header->Flags & BIT3) != 0) {
-      UINT64 CandidateImage;
-
-      if (CandidateBase > MAX_UINT64 - *TextOffset) {
-        continue;
-      }
-      CandidateImage = CandidateBase + *TextOffset;
-      if ((CandidateImage >= ARM64_PHYSICAL_ADDRESS_LIMIT) ||
-          (RequiredImageSize > ARM64_PHYSICAL_ADDRESS_LIMIT - CandidateImage))
-      {
-        continue;
-      }
-    }
-
-    if (CandidateBase < BestBase) {
-      BestBase = CandidateBase;
-    }
-  }
-
-  FreePool (MemoryMap);
-  if (BestBase == MAX_UINT64) {
-    Print (L"[LinuxLoader] No conventional DRAM range can hold the kernel allocation.\n");
-    return EFI_OUT_OF_RESOURCES;
-  }
-
-  AllocationBase = BestBase;
-  Status = gBS->AllocatePages (AllocateAddress, EfiLoaderData, Pages, &AllocationBase);
+  Status = AllocateFixedConventionalPages (
+             O1S_LINUX_KERNEL_BASE,
+             (UINTN)AllocationSize,
+             &AllocationBuffer,
+             &AllocatedBytes
+             );
   if (EFI_ERROR (Status)) {
-    Print (L"[LinuxLoader] AllocateAddress(0x%lx, %u pages) failed: %r\n", BestBase, (UINT32)Pages, Status);
+    Print (L"[LinuxLoader] Could not reserve fixed KernelBase 0x%lx: %r\n",
+           O1S_LINUX_KERNEL_BASE, Status);
     return Status;
   }
 
-  *KernelImage = (VOID *)(UINTN)(AllocationBase + *TextOffset);
+  *KernelImage = (UINT8 *)AllocationBuffer + (UINTN)*TextOffset;
   ImageCopySize = (SourceSize < RequiredImageSize) ? SourceSize : RequiredImageSize;
+
+  // Deliberately do not copy, zero, or cache-maintain [KernelBase, KernelEntry).
+  // Only the actual ARM64 Image range is written and cleaned.
   CopyMem (*KernelImage, SourceImage, (UINTN)ImageCopySize);
   if (RequiredImageSize > ImageCopySize) {
     ZeroMem ((UINT8 *)*KernelImage + (UINTN)ImageCopySize,
@@ -721,15 +791,13 @@ AllocateLinuxKernelImage (
            (UINT64)SourceSize - RequiredImageSize);
   }
 
-  // Cache maintenance covers the complete ARM64 Image image_size span.
   *KernelMemorySize = (UINTN)*ImageSize;
-  *KernelBase = BestBase;
-  Print (L"[LinuxLoader] Reserved contiguous kernel+DTB allocation: base=0x%lx kernel_pages=%u dtb_tail_pages=%u total_pages=%u\n",
-         BestBase, (UINT32)KernelPages, (UINT32)TailPages, (UINT32)Pages);
-  Print (L"[LinuxLoader] ARM64 Image: text_offset=0x%lx image_size=0x%lx flags=0x%lx\n",
-         *TextOffset, *ImageSize, Header->Flags);
-  Print (L"[LinuxLoader] Kernel placement: 2MiB base=0x%lx Image=0x%lx reserved=0x%lx\n",
-         BestBase, (UINT64)(UINTN)*KernelImage, RequiredImageSize);
+  *KernelBase = O1S_LINUX_KERNEL_BASE;
+
+  Print (L"[LinuxLoader] Fixed kernel placement: KernelBase=0x%lx KernelEntry=0x%lx image_size=0x%lx allocation=0x%lx\n",
+         *KernelBase, KernelEntry, *ImageSize, (UINT64)AllocatedBytes);
+  Print (L"[LinuxLoader] Kernel write/cache range: [0x%lx,0x%lx)\n",
+         KernelEntry, KernelEntry + *ImageSize);
   return EFI_SUCCESS;
 }
 
@@ -757,6 +825,60 @@ RangesOverlap (
   FirstEnd  = FirstStart + FirstSize;
   SecondEnd = SecondStart + SecondSize;
   return (FirstStart < SecondEnd) && (SecondStart < FirstEnd);
+}
+
+STATIC
+BOOLEAN
+IsWithinSafeLowDram (
+  IN UINT64 Start,
+  IN UINT64 Size
+  )
+{
+  if ((Size == 0) || (Start > MAX_UINT64 - Size)) {
+    return FALSE;
+  }
+
+  return (Start >= O1S_LINUX_SAFE_DRAM_BASE) &&
+         ((Start + Size) <= O1S_LINUX_SAFE_DRAM_LIMIT);
+}
+
+STATIC
+UINT64
+DecodeFdtU64 (
+  IN CONST UINT8 *Bytes
+  )
+{
+  return ((UINT64)Bytes[0] << 56) |
+         ((UINT64)Bytes[1] << 48) |
+         ((UINT64)Bytes[2] << 40) |
+         ((UINT64)Bytes[3] << 32) |
+         ((UINT64)Bytes[4] << 24) |
+         ((UINT64)Bytes[5] << 16) |
+         ((UINT64)Bytes[6] << 8)  |
+         (UINT64)Bytes[7];
+}
+
+STATIC
+VOID
+LogChosenU64Property (
+  IN VOID        *Fdt,
+  IN INTN        Chosen,
+  IN CONST CHAR8 *PropertyName
+  )
+{
+  INT32       PropertySize;
+  CONST UINT8 *Property;
+
+  Property = FdtGetProp (Fdt, Chosen, PropertyName, &PropertySize);
+  if (Property == NULL) {
+    Print (L"[LinuxLoader] /chosen/%a: absent\n", PropertyName);
+  } else if (PropertySize == sizeof (UINT64)) {
+    Print (L"[LinuxLoader] /chosen/%a: existing=0x%lx (will be replaced)\n",
+           PropertyName, DecodeFdtU64 (Property));
+  } else {
+    Print (L"[LinuxLoader] /chosen/%a: existing property has %d bytes (will be replaced)\n",
+           PropertyName, PropertySize);
+  }
 }
 
 STATIC
@@ -825,6 +947,27 @@ ValidatePayloadPlacement (
       return EFI_INVALID_PARAMETER;
     }
     InitrdEnd = InitrdStart + InitrdSize;
+  }
+
+  // All Linux payloads must remain in [0x80200000, 0x90000000).
+  // This excludes both the lower S-Boot/EL3 guard and the complete
+  // 0x90000000-0x9fffffff bootloader/UEFI/live-DTB window.
+  if ((KernelBase != O1S_LINUX_KERNEL_BASE) ||
+      !IsWithinSafeLowDram (KernelBase, KernelAllocationSize) ||
+      (FdtStart != O1S_LINUX_DTB_BASE) ||
+      ((FdtStart & (ARM64_KERNEL_ALIGNMENT - 1)) != 0) ||
+      !IsWithinSafeLowDram (FdtStart, DeviceTreeSize))
+  {
+    Print (L"[LinuxLoader] Kernel/DTB placement violates the o1s safe low-DRAM layout.\n");
+    return EFI_ACCESS_DENIED;
+  }
+
+  if (InitrdBuffer != NULL &&
+      ((InitrdStart != O1S_LINUX_INITRD_BASE) ||
+       !IsWithinSafeLowDram (InitrdStart, InitrdSize)))
+  {
+    Print (L"[LinuxLoader] Initrd placement violates the o1s safe low-DRAM layout.\n");
+    return EFI_ACCESS_DENIED;
   }
 
   // Check both the kernel Image and the full allocation, including text_offset.
@@ -1065,7 +1208,9 @@ PrepareAndBootKernel (
   UINT64      TextOffset;
   UINT64      ImageSize;
   UINT64      KernelBase;
-  UINT64      KernelReservedSize;
+  UINTN       InitrdAllocationSize = 0;
+  UINTN       DtbAllocationSize = 0;
+  VOID        *PlacedInitrdBuf = NULL;
   UINTN       RawFdtSize;
   UINTN       NewFdtSize;
   UINTN       FdtBufferSize;
@@ -1097,7 +1242,6 @@ PrepareAndBootKernel (
   Status = AllocateLinuxKernelImage (
              KernelBuf,
              KernelSize,
-             FdtBufferSize,
              &KernelImage,
              &KernelMemorySize,
              &TextOffset,
@@ -1108,27 +1252,66 @@ PrepareAndBootKernel (
     return Status;
   }
 
-  // The kernel base allocation is page-rounded; place the patched DTB in the
-  // contiguous tail reserved by AllocateLinuxKernelImage, immediately after it.
-  if ((TextOffset > MAX_UINT64 - ImageSize) ||
-      ((TextOffset + ImageSize) > MAX_UINT64 - (EFI_PAGE_SIZE - 1)))
-  {
-    return EFI_BAD_BUFFER_SIZE;
-  }
-  KernelReservedSize = ((TextOffset + ImageSize + EFI_PAGE_SIZE - 1) /
-                        EFI_PAGE_SIZE) * EFI_PAGE_SIZE;
-  if ((KernelBase > MAX_UINT64 - KernelReservedSize) ||
-      (KernelBase + KernelReservedSize > MAX_UINTN))
-  {
-    return EFI_BAD_BUFFER_SIZE;
-  }
-  Fdt = (VOID *)(UINTN)(KernelBase + KernelReservedSize);
-  ZeroMem (Fdt, FdtBufferSize);
-
-  if (((UINTN)Fdt & 7U) != 0) {
-    Print (L"[LinuxLoader] Contiguous DTB address is not 8-byte aligned.\n");
+  // Keep the initrd out of the UEFI/S-Boot 0x90000000-0x9fffffff window.
+  // Copy the caller-owned ramdisk into its fixed low-DRAM Linux slot.
+  if ((InitrdBuf == NULL) != (InitrdSize == 0)) {
     return EFI_INVALID_PARAMETER;
   }
+  if (InitrdBuf != NULL) {
+    if ((InitrdSize > (O1S_LINUX_DTB_BASE - O1S_LINUX_INITRD_BASE)) ||
+        (InitrdSize > MAX_UINTN - (EFI_PAGE_SIZE - 1)))
+    {
+      Print (L"[LinuxLoader] Initrd is too large for the fixed 0x84000000 slot.\n");
+      return EFI_BAD_BUFFER_SIZE;
+    }
+
+    Status = AllocateFixedConventionalPages (
+               O1S_LINUX_INITRD_BASE,
+               InitrdSize,
+               &PlacedInitrdBuf,
+               &InitrdAllocationSize
+               );
+    if (EFI_ERROR (Status)) {
+      Print (L"[LinuxLoader] Could not reserve fixed initrd slot 0x%lx: %r\n",
+             O1S_LINUX_INITRD_BASE, Status);
+      return Status;
+    }
+
+    if ((InitrdAllocationSize > (O1S_LINUX_DTB_BASE - O1S_LINUX_INITRD_BASE)) ||
+        ((UINT64)(UINTN)PlacedInitrdBuf + InitrdAllocationSize > O1S_LINUX_DTB_BASE))
+    {
+      Print (L"[LinuxLoader] Page-rounded initrd allocation would overlap the DTB slot.\n");
+      return EFI_ACCESS_DENIED;
+    }
+
+    CopyMem (PlacedInitrdBuf, InitrdBuf, InitrdSize);
+    InitrdBuf = PlacedInitrdBuf;
+    Print (L"[LinuxLoader] Relocated initrd to [0x%lx,0x%lx) (allocated=0x%lx)\n",
+           (UINT64)(UINTN)InitrdBuf,
+           (UINT64)(UINTN)InitrdBuf + InitrdSize,
+           (UINT64)InitrdAllocationSize);
+  }
+
+  // The live S-Boot FDT itself remains untouched at 0x9de40000. The patched
+  // copy is placed at a separate 2MiB-aligned low-DRAM address.
+  Status = AllocateFixedConventionalPages (
+             O1S_LINUX_DTB_BASE,
+             FdtBufferSize,
+             &Fdt,
+             &DtbAllocationSize
+             );
+  if (EFI_ERROR (Status)) {
+    Print (L"[LinuxLoader] Could not reserve fixed DTB slot 0x%lx: %r\n",
+           O1S_LINUX_DTB_BASE, Status);
+    return Status;
+  }
+  if ((DtbAllocationSize != FdtBufferSize) ||
+      (((UINTN)Fdt & (ARM64_KERNEL_ALIGNMENT - 1)) != 0))
+  {
+    Print (L"[LinuxLoader] Fixed DTB slot is not page/2MiB aligned or correctly sized.\n");
+    return EFI_INVALID_PARAMETER;
+  }
+  ZeroMem (Fdt, FdtBufferSize);
 
   if (FdtOpenInto (RawFdt, Fdt, (INT32)NewFdtSize) != 0) {
     Print (L"[LinuxLoader] FdtOpenInto failed.\n");
@@ -1152,6 +1335,17 @@ PrepareAndBootKernel (
     return EFI_DEVICE_ERROR;
   }
 
+  // Audit values from the selected input FDT. Existing bootargs and kaslr-seed
+  // are preserved; stale initrd bounds are explicitly replaced below.
+  LogChosenU64Property (Fdt, Chosen, "linux,initrd-start");
+  LogChosenU64Property (Fdt, Chosen, "linux,initrd-end");
+  INT32 KaslrSeedSize = 0;
+  if (FdtGetProp (Fdt, Chosen, "kaslr-seed", &KaslrSeedSize) != NULL) {
+    Print (L"[LinuxLoader] Preserving existing /chosen/kaslr-seed (%d bytes).\n", KaslrSeedSize);
+  } else {
+    Print (L"[LinuxLoader] /chosen/kaslr-seed: absent in selected FDT.\n");
+  }
+
   CHAR8 *MergedCmdline = AllocateZeroPool (6144);
   if (MergedCmdline == NULL) {
     return EFI_OUT_OF_RESOURCES;
@@ -1161,6 +1355,7 @@ PrepareAndBootKernel (
   CONST CHAR8 *ExistingArgs = FdtGetProp (Fdt, Chosen, "bootargs", &ExistingLen);
 
   if (!ReplaceCmdline && ExistingArgs != NULL && ExistingLen > 0) {
+    Print (L"[LinuxLoader] Preserving and merging existing /chosen/bootargs (%d bytes).\n", ExistingLen);
     AsciiSPrint (
       MergedCmdline,
       6144,
@@ -1190,6 +1385,8 @@ PrepareAndBootKernel (
     }
     InitrdEnd = InitrdStart + InitrdSize;
 
+    FdtDelProp (Fdt, Chosen, "linux,initrd-start");
+    FdtDelProp (Fdt, Chosen, "linux,initrd-end");
     if ((FdtSetPropU64 (Fdt, Chosen, "linux,initrd-start", InitrdStart) != 0) ||
         (FdtSetPropU64 (Fdt, Chosen, "linux,initrd-end", InitrdEnd) != 0)) {
       Print (L"[LinuxLoader] Failed to set /chosen initrd bounds.\n");
@@ -1223,7 +1420,7 @@ PrepareAndBootKernel (
               KernelImage,
               KernelMemorySize,
               InitrdBuf,
-              InitrdSize,
+              InitrdAllocationSize,
               Fdt,
               FdtBufferSize
               );
@@ -1274,6 +1471,8 @@ PrepareAndBootKernel (
          (UINT64)(UINTN)Fdt, (UINT32)FdtTotalSize (Fdt));
   Print (L"  InitrdStart: 0x%lx\n", InitrdStart);
   Print (L"  InitrdEnd  : 0x%lx\n", InitrdEnd);
+  Print (L"  Safe DRAM  : [0x%lx,0x%lx) (reserved windows excluded)\n",
+         O1S_LINUX_SAFE_DRAM_BASE, O1S_LINUX_SAFE_DRAM_LIMIT);
   WaitForHandoffKeyOrTimeout ();
 
   if ((FrameBufferBase != 0) && (FrameBufferSize > 0)) {
