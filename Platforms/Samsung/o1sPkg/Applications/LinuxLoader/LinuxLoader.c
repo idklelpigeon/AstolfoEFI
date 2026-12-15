@@ -1155,6 +1155,110 @@ AppendCmdlineToken (
 }
 
 STATIC
+EFI_STATUS
+NormalizeNormalBootArgs (
+  IN OUT CHAR8  *Cmdline,
+  IN     UINTN  CmdlineCapacity
+  )
+{
+  CHAR8       *Normalized;
+  UINTN       ReadOffset;
+  UINTN       WriteOffset;
+  UINTN       CmdlineLength;
+  UINTN       TokenStart;
+  UINTN       TokenLength;
+  UINTN       RemovedRecoveryTokens;
+  UINTN       ForceNormalPrefixLength;
+  BOOLEAN     KeepToken;
+  EFI_STATUS  Status;
+
+  if ((Cmdline == NULL) || (CmdlineCapacity < 2)) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  Normalized = AllocateZeroPool (CmdlineCapacity);
+  if (Normalized == NULL) {
+    return EFI_OUT_OF_RESOURCES;
+  }
+
+  ForceNormalPrefixLength = AsciiStrLen ("androidboot.force_normal_boot=");
+  CmdlineLength = AsciiStrLen (Cmdline);
+  ReadOffset = 0;
+  WriteOffset = 0;
+  RemovedRecoveryTokens = 0;
+
+  while (ReadOffset < CmdlineLength) {
+    while ((ReadOffset < CmdlineLength) &&
+           ((Cmdline[ReadOffset] == ' ') || (Cmdline[ReadOffset] == '\t')))
+    {
+      ReadOffset++;
+    }
+    if (ReadOffset >= CmdlineLength) {
+      break;
+    }
+
+    TokenStart = ReadOffset;
+    while ((ReadOffset < CmdlineLength) &&
+           (Cmdline[ReadOffset] != ' ') && (Cmdline[ReadOffset] != '\t'))
+    {
+      ReadOffset++;
+    }
+    TokenLength = ReadOffset - TokenStart;
+
+    KeepToken = TRUE;
+    if (((TokenLength == AsciiStrLen ("bootmode=2")) &&
+         (CompareMem (Cmdline + TokenStart, "bootmode=2", TokenLength) == 0)) ||
+        ((TokenLength == AsciiStrLen ("androidboot.bootmode=recovery")) &&
+         (CompareMem (Cmdline + TokenStart, "androidboot.bootmode=recovery", TokenLength) == 0)) ||
+        ((TokenLength >= ForceNormalPrefixLength) &&
+         (CompareMem (Cmdline + TokenStart, "androidboot.force_normal_boot=",
+                      ForceNormalPrefixLength) == 0)))
+    {
+      KeepToken = FALSE;
+      RemovedRecoveryTokens++;
+    }
+
+    if (KeepToken) {
+      if (WriteOffset > 0) {
+        if (WriteOffset >= CmdlineCapacity - 1) {
+          FreePool (Normalized);
+          return EFI_BUFFER_TOO_SMALL;
+        }
+        Normalized[WriteOffset++] = ' ';
+      }
+
+      if ((WriteOffset >= CmdlineCapacity) ||
+          (TokenLength >= CmdlineCapacity - WriteOffset))
+      {
+        FreePool (Normalized);
+        return EFI_BUFFER_TOO_SMALL;
+      }
+
+      CopyMem (Normalized + WriteOffset, Cmdline + TokenStart, TokenLength);
+      WriteOffset += TokenLength;
+    }
+  }
+
+  Status = AppendCmdlineToken (
+             Normalized,
+             CmdlineCapacity,
+             "androidboot.force_normal_boot=1"
+             );
+  if (EFI_ERROR (Status)) {
+    FreePool (Normalized);
+    return Status;
+  }
+
+  ZeroMem (Cmdline, CmdlineCapacity);
+  CopyMem (Cmdline, Normalized, AsciiStrSize (Normalized));
+  FreePool (Normalized);
+
+  Print (L"[LinuxLoader] Normal boot arguments enforced: removed %u recovery/override token(s); androidboot.force_normal_boot=1.\n",
+         (UINT32)RemovedRecoveryTokens);
+  return EFI_SUCCESS;
+}
+
+STATIC
 UINT32
 CalculateBootconfigChecksum (
   IN CONST UINT8  *Buffer,
@@ -2719,11 +2823,17 @@ PrepareAndBootKernel (
       AsciiStrCpyS (MergedCmdline, 6144, ExtraCmdline);
     }
   
-    if (MergedCmdline[0] != '\0') {
-      if (FdtSetProp (Fdt, Chosen, "bootargs", MergedCmdline, (INT32)AsciiStrSize (MergedCmdline)) != 0) {
-        Print (L"[LinuxLoader] Failed to set /chosen/bootargs.\n");
-        return EFI_DEVICE_ERROR;
-      }
+    Status = NormalizeNormalBootArgs (MergedCmdline, 6144);
+    if (EFI_ERROR (Status)) {
+      Print (L"[LinuxLoader] Failed to enforce normal boot arguments: %r\n", Status);
+      return Status;
+    }
+
+    if (FdtSetProp (Fdt, Chosen, "bootargs", MergedCmdline,
+                    (INT32)AsciiStrSize (MergedCmdline)) != 0)
+    {
+      Print (L"[LinuxLoader] Failed to set /chosen/bootargs.\n");
+      return EFI_DEVICE_ERROR;
     }
   
     if ((InitrdBuf != NULL) && (InitrdSize > 0)) {
@@ -2870,6 +2980,8 @@ PrepareAndBootKernel (
          (UINT64)(UINTN)Fdt, (UINT64)FdtBufferSize);
   Print (L"  InitrdStart      : 0x%lx\n", InitrdStart);
   Print (L"  InitrdEnd        : 0x%lx\n", InitrdEnd);
+  Print (L"  InitrdSize       : 0x%lx bytes (combined vendor_boot + boot ramdisks, including bootconfig when present)\n",
+         (UINT64)InitrdSize);
   Print (L"  KernelEntry[0..7]: %02x %02x %02x %02x %02x %02x %02x %02x\n",
          (UINT32)((UINT8 *)KernelImage)[0], (UINT32)((UINT8 *)KernelImage)[1],
          (UINT32)((UINT8 *)KernelImage)[2], (UINT32)((UINT8 *)KernelImage)[3],
@@ -3184,6 +3296,11 @@ BootFromAndroidBuffers (
     return EFI_BAD_BUFFER_SIZE;
   }
   RamdiskPayloadSize = (UINTN)VndrHdr->VendorRamdiskSize + (UINTN)BootHdr->RamdiskSize;
+  Print (L"[LinuxLoader] Initial ramdisk layout: vendor_boot=%u bytes at offset 0x0, boot generic=%u bytes at offset 0x%lx, concatenated payload=0x%lx bytes.\n",
+         VndrHdr->VendorRamdiskSize,
+         BootHdr->RamdiskSize,
+         (UINT64)VndrHdr->VendorRamdiskSize,
+         (UINT64)RamdiskPayloadSize);
 
   if (BootconfigSize > 0) {
     UINTN BootconfigEnd;
@@ -3220,7 +3337,11 @@ BootFromAndroidBuffers (
       CopyMem (CombinedRd, VndrRdPtr, VndrHdr->VendorRamdiskSize);
     }
     if (BootHdr->RamdiskSize > 0) {
-      CopyMem ((UINT8 *)CombinedRd + VndrHdr->VendorRamdiskSize, BootRdPtr, BootHdr->RamdiskSize);
+      // Append generic boot ramdisk immediately after the complete vendor_boot
+      // ramdisk; linux,initrd-start/end below cover both as one contiguous span.
+      CopyMem ((UINT8 *)CombinedRd + (UINTN)VndrHdr->VendorRamdiskSize,
+               BootRdPtr,
+               BootHdr->RamdiskSize);
     }
 
     if (BootconfigSize > 0) {
@@ -3267,8 +3388,11 @@ BootFromAndroidBuffers (
     }
   }
 
-  Print (L"[LinuxLoader] Kernel: %u B | Ramdisk: %u B | DTB: %u B\n",
-         BootHdr->KernelSize, (UINT32)TotalRdSize, FdtTotalSize (RawDtbPtr));
+  Print (L"[LinuxLoader] Kernel: %u B | Ramdisk: %u B (vendor=%u + generic=%u + bootconfig/trailer=%u) | DTB: %u B\n",
+         BootHdr->KernelSize, (UINT32)TotalRdSize,
+         VndrHdr->VendorRamdiskSize, BootHdr->RamdiskSize,
+         (UINT32)(TotalRdSize - RamdiskPayloadSize),
+         FdtTotalSize (RawDtbPtr));
 
   return PrepareAndBootKernel (
            ImageHandle,
@@ -3374,7 +3498,9 @@ RunLoader (
   }
 
   // 3. Check alternate UFS partitions (never 'boot', since UEFI resides there)
-  CONST CHAR16 *AltPartitions[] = { L"linux", L"boot_a", L"recovery" };
+  // Prefer the recovery boot image, then force first-stage init into normal
+  // Android mode so it mounts super instead of entering recovery mode.
+  CONST CHAR16 *AltPartitions[] = { L"recovery", L"linux", L"boot_a" };
   for (UINTN i = 0; i < ARRAY_SIZE (AltPartitions); i++) {
     BootPart   = NULL;
     BootPartSz = 0;
