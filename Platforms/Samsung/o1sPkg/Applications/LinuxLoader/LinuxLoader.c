@@ -2455,12 +2455,13 @@ UpdateLiveDtbInitrdBoundsDirect (
     return EFI_BAD_BUFFER_SIZE;
   }
 
-  // Preserve the original DTB physical address; only initrd bounds are changed.
+  // Preserve the original DTB physical address; normalize bootargs and update
+  // initrd bounds in a scratch tree before copying the packed result back in place.
   CopyMem (LiveFdt, WorkingFdt, PackedSize);
   *FinalFdtSize = PackedSize;
   FreePages (WorkingFdt, EFI_SIZE_TO_PAGES (LiveFdtCapacity));
 
-  Print (L"[LinuxLoader] Direct S-Boot DTB updated in place at 0x%lx; only initrd bounds changed, totalsize=0x%x.\\n",
+  Print (L"[LinuxLoader] Direct S-Boot DTB updated in place at 0x%lx; normal bootargs and initrd bounds updated, totalsize=0x%x.\\n",
          (UINT64)(UINTN)LiveFdt, (UINT32)PackedSize);
   return EFI_SUCCESS;
 }
@@ -2698,7 +2699,7 @@ PrepareAndBootKernel (
     EffectiveDtbSource = "S-Boot live DTB (direct A/B)";
     AsciiSPrint (EffectiveDtboDiagnostic, sizeof (EffectiveDtboDiagnostic),
                  "direct S-Boot live DTB; vendor_boot merged_base_0.dtb bypassed");
-    Print (L"[LinuxLoader] Direct A/B mode: FinalDtbAddr is the original LiveDtbAddr; no vendor_boot DTB merge or FdtPack copy was used.\n");
+    Print (L"[LinuxLoader] Direct A/B mode: FinalDtbAddr is the original LiveDtbAddr; vendor_boot DTB bypassed, normal bootargs and initrd bounds updated in place.\n");
   } else {
     // The live S-Boot FDT itself remains untouched at 0x9de40000. The patched
     // copy is placed at a separate 2MiB-aligned low-DRAM address.
