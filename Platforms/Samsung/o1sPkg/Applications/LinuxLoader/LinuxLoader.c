@@ -2322,13 +2322,16 @@ UpdateLiveDtbInitrdBoundsDirect (
   OUT UINTN  *FinalFdtSize
   )
 {
-  VOID   *WorkingFdt;
-  UINTN  WorkingAllocationSize;
-  INTN   Chosen;
-  UINT64 InitrdStart;
-  UINT64 InitrdEnd;
-  UINTN  PackedSize;
-  INT32  FdtStatus;
+  VOID        *WorkingFdt;
+  UINTN       WorkingAllocationSize;
+  INTN        Chosen;
+  UINT64      InitrdStart;
+  UINT64      InitrdEnd;
+  UINTN       PackedSize;
+  INT32       FdtStatus;
+  INT32       BootargsSize;
+  CONST CHAR8 *ExistingBootargs;
+  CHAR8       *NormalizedBootargs;
 
   if ((LiveFdt == NULL) || (FinalFdtSize == NULL) ||
       (LiveFdtCapacity < FDT_HEADER_SIZE) ||
@@ -2362,6 +2365,51 @@ UpdateLiveDtbInitrdBoundsDirect (
     Print (L"[LinuxLoader] Direct S-Boot DTB has no /chosen node; refusing to change the live tree.\\n");
     FreePages (WorkingFdt, EFI_SIZE_TO_PAGES (LiveFdtCapacity));
     return EFI_NOT_FOUND;
+  }
+
+  ExistingBootargs = FdtGetProp (WorkingFdt, Chosen, "bootargs", &BootargsSize);
+  if ((ExistingBootargs != NULL) &&
+      ((BootargsSize <= 0) || (ExistingBootargs[BootargsSize - 1] != '\0')))
+  {
+    FreePages (WorkingFdt, EFI_SIZE_TO_PAGES (LiveFdtCapacity));
+    return EFI_COMPROMISED_DATA;
+  }
+
+  NormalizedBootargs = AllocateZeroPool (6144);
+  if (NormalizedBootargs == NULL) {
+    FreePages (WorkingFdt, EFI_SIZE_TO_PAGES (LiveFdtCapacity));
+    return EFI_OUT_OF_RESOURCES;
+  }
+
+  if (ExistingBootargs != NULL) {
+    if ((UINTN)BootargsSize > 6144) {
+      FreePool (NormalizedBootargs);
+      FreePages (WorkingFdt, EFI_SIZE_TO_PAGES (LiveFdtCapacity));
+      return EFI_BUFFER_TOO_SMALL;
+    }
+    CopyMem (NormalizedBootargs, ExistingBootargs, (UINTN)BootargsSize);
+  }
+
+  Status = NormalizeNormalBootArgs (NormalizedBootargs, 6144);
+  if (EFI_ERROR (Status)) {
+    FreePool (NormalizedBootargs);
+    FreePages (WorkingFdt, EFI_SIZE_TO_PAGES (LiveFdtCapacity));
+    return Status;
+  }
+
+  FdtStatus = FdtSetProp (
+                WorkingFdt,
+                Chosen,
+                "bootargs",
+                NormalizedBootargs,
+                (UINT32)AsciiStrSize (NormalizedBootargs)
+                );
+  FreePool (NormalizedBootargs);
+  if (FdtStatus != 0) {
+    Print (L"[LinuxLoader] Direct S-Boot DTB could not update /chosen/bootargs: %d (%a).\\n",
+           FdtStatus, FdtStrerror (FdtStatus));
+    FreePages (WorkingFdt, EFI_SIZE_TO_PAGES (LiveFdtCapacity));
+    return EFI_DEVICE_ERROR;
   }
 
   if (InitrdBuffer != NULL) {
