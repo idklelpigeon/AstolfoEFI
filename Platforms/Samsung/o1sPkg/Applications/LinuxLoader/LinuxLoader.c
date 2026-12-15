@@ -2403,7 +2403,7 @@ UpdateLiveDtbInitrdBoundsDirect (
                 Chosen,
                 "bootargs",
                 NormalizedBootargs,
-                (UINT32)AsciiStrSize (NormalizedBootargs)
+                (INT32)AsciiStrSize (NormalizedBootargs)
                 );
   FreePool (NormalizedBootargs);
   if (FdtStatus != 0) {
