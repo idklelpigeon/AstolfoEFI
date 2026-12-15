@@ -2322,6 +2322,7 @@ UpdateLiveDtbInitrdBoundsDirect (
   OUT UINTN  *FinalFdtSize
   )
 {
+  EFI_STATUS  Status;
   VOID        *WorkingFdt;
   UINTN       WorkingAllocationSize;
   INTN        Chosen;
